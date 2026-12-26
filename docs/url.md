@@ -220,8 +220,8 @@ These names belong to the page, not to the view. They are kept in its address be
   element without a store shows one of 256.)
 - `coi=0` leaves the page of a run in the browser, or of a study, as the server sends it, not
   cross-origin isolated: a run is on one core. It is Studio's page's alone: an element does not take it.
-- `editor=https://…/` shows the page of a model editor in a pane beside the views, or in a tab
-  where the window is too narrow for both. It is Studio's page's alone, as `coi` is, and stays
+- `editor=https://…/` shows the page of a model editor ([builder.md](builder.md#the-model-editor))
+  in a pane beside the views, or in a tab where the window is too narrow for both. It is Studio's page's alone, as `coi` is, and stays
   in the page's address (percent-encode an `&` or `#` in it):
   - **Which addresses.** `http` and `https`, without a user name or password. On an `https` page
     an `http` address only of this machine (`localhost`, `127.0.0.1`, `[::1]`). Not one of
@@ -252,7 +252,8 @@ These names belong to the page, not to the view. They are kept in its address be
 
 ## A study
 
-`?builder=https://…/study.json` opens a study to edit it. The page reads the study, the scene it
+`?builder=https://…/study.json` opens a study to edit it ([builder.md](builder.md) is the guide to
+editing and running one; here is what the link does). The page reads the study, the scene it
 names, and the files they name (a cell model, a mesh, maps), by their paths from the study:
 
 - **Nothing goes along.** The study's server gets no token and no cookies of the reader. One that

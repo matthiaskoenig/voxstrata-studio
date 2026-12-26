@@ -1,0 +1,178 @@
+# The raw output behind docs/results/m3-performance.md
+
+Measured on 2026-12-26 on the code of commit 8a0616f (branch m3) and the example study_time.rs of the
+commit that holds this text; the web page also has that commit's change of StoreRefresh::busy. Release
+builds: cargo build --release -p voxstrata-studio [--example study_time], cargo xtask web.
+Of the output only paths are shortened (in <>) and the escapes of quotes taken out.
+Three windows of Studio and a service of the model editor, the user's own, were open meanwhile, at rest.
+
+The studies: channel is crates/voxstrata-doc/tests/studies/channel (study.json, scene.json) with the
+cell.xml of crates/voxstrata-compute/tests/channel. block and large are the same with other bounds:
+bounds_um [[0,0,0],[6400,4800,4800]] (64 x 48 x 48 voxels) and [[0,0,0],[25600,19200,19200]]
+(256 x 192 x 192 voxels). All have voxels of 100 um, end 20 s, outputs 0, 5, 10, 20 s.
+
+## The simulator alone
+
+A script started `voxstrata run <study> --out <dir>` (0.3.0-rc.1) and read the root of its store every
+2 ms: root_s, when the root was there; written_s, when the number of times written in it changed; end_s,
+the end. Seconds from the start of the process.
+
+== channel
+{"root_s": 0.039, "written_s": {"[0]": 0.039, "[1]": 0.116, "[2]": 0.133, "[3]": 0.149, "[4]": 0.168}, "end_s": 0.253}
+== channel
+{"root_s": 0.015, "written_s": {"[0]": 0.015, "[1]": 0.078, "[2]": 0.091, "[3]": 0.101, "[4]": 0.114}, "end_s": 0.195}
+== channel
+{"root_s": 0.015, "written_s": {"[0]": 0.015, "[1]": 0.089, "[2]": 0.105, "[3]": 0.125, "[4]": 0.138}, "end_s": 0.222}
+== block
+{"root_s": 0.019, "written_s": {"[0]": 0.019, "[1]": 0.137, "[2]": 0.197, "[3]": 0.256, "[4]": 0.376}, "end_s": 0.467}
+== block
+{"root_s": 0.021, "written_s": {"[0]": 0.021, "[1]": 0.119, "[2]": 0.198, "[3]": 0.245, "[4]": 0.352}, "end_s": 0.442}
+== block
+{"root_s": 0.019, "written_s": {"[0]": 0.019, "[1]": 0.114, "[2]": 0.173, "[3]": 0.251, "[4]": 0.365}, "end_s": 0.454}
+== large
+{"root_s": 0.125, "written_s": {"[0]": 0.125, "[1]": 3.379, "[2]": 9.284, "[3]": 14.767, "[4]": 25.861}, "end_s": 26.144}
+== channel, with an empty cache of compiled cell models (XDG_CACHE_HOME)
+{"root_s": 0.151, "written_s": {"[0]": 0.151, "[1]": 0.219, "[2]": 0.237, "[3]": 0.253, "[4]": 0.269}, "end_s": 0.356}
+
+## The desktop window
+
+In a compositor of its own, without a screen, on the same GPU:
+
+$ dbus-run-session -- gnome-shell --headless --wayland --no-x11 --wayland-display=m3-0 \
+    --virtual-monitor 2560x1440@60
+
+$ voxstrata-studio '?store=<channel result>&p1.var=S' --size 2560x1440 --bench 5
+{"adapter":"Intel(R) UHD Graphics 770 (ADL-S GT1) · Vulkan","window_px":[2552.0,1376.0],"first_picture_s":0.34402986,"seconds":5.00373912,"frames":694,"fps":138.69627959340934,"frame_ms":{"p50":6.801475000000001,"p90":7.625993,"p99":19.404425999999997,"max":82.868028},"playback":{"speed_per_s":2.0,"steps_per_s":1.9985054696456679},"peak_rss_mib":148.703125}
+$ voxstrata-studio '?store=<channel result>&p1.var=S' --size 2560x1440 --bench 5
+{"adapter":"Intel(R) UHD Graphics 770 (ADL-S GT1) · Vulkan","window_px":[2552.0,1376.0],"first_picture_s":0.272015557,"seconds":5.002121421,"frames":692,"fps":138.3413039705179,"frame_ms":{"p50":6.495692,"p90":7.56877,"p99":25.189538000000002,"max":82.360492},"playback":{"speed_per_s":2.0,"steps_per_s":1.9991517914814727},"peak_rss_mib":145.6015625}
+$ voxstrata-studio '?store=<channel result>&p1.var=S' --size 2560x1440 --bench 5
+{"adapter":"Intel(R) UHD Graphics 770 (ADL-S GT1) · Vulkan","window_px":[2552.0,1376.0],"first_picture_s":0.267858255,"seconds":5.00269108,"frames":679,"fps":135.72694958410264,"frame_ms":{"p50":6.849626,"p90":7.867684999999999,"p99":19.614029000000002,"max":80.932115},"playback":{"speed_per_s":2.0,"steps_per_s":1.998924147041276},"peak_rss_mib":148.45703125}
+load: 2.30 2.01 3.21 2/3363 2201866
+$ study_time <channel>/study.json <voxstrata 0.3.0-rc.1> <runs> 10 <picture>
+{"window_px":[2552.0,1376.0]}
+{"run":"Done { seconds: 0.269926623 }","folder":"<runs>/channel-008","from_the_click_s":{"started":0.011132568,"store_told":0.140412196,"first_time_drawn":0.568892994,"ended_and_drawn":0.568892994},"peak_rss_mib":296.28125}
+{"typing_beside_a_result":true,"views_turn":false,"seconds":10.035386236,"keys":94,"fps":134.42432291850653,"frame_ms":{"p50":6.501778,"p90":8.419407,"p99":20.326526,"max":85.368515,"n":1349},"value":1}
+{"key_to_message_ms":{"p50":23.201119,"p90":37.670619,"p99":94.430649,"max":95.880197,"n":60},"peak_rss_mib":322.7265625}
+exit 0
+load: 1.47 1.83 3.11 3/3358 2203068
+$ study_time <block>/study.json <voxstrata 0.3.0-rc.1> <runs> 10 <picture>
+{"window_px":[2552.0,1376.0]}
+{"run":"Done { seconds: 0.448877488 }","folder":"<runs>/block-004","from_the_click_s":{"started":0.014156518,"store_told":0.129569903,"first_time_drawn":0.566576856,"ended_and_drawn":0.566576856},"peak_rss_mib":301.66796875}
+{"typing_beside_a_result":true,"views_turn":false,"seconds":10.005676734,"keys":94,"fps":124.12953496484609,"frame_ms":{"p50":6.931418,"p90":8.790864000000001,"p99":20.671440999999998,"max":95.477436,"n":1242},"value":1}
+{"typing_beside_a_result":true,"views_turn":true,"seconds":10.02191608,"keys":92,"fps":91.39968771321023,"frame_ms":{"p50":8.108674,"p90":19.372721,"p99":20.938464,"max":94.590061,"n":916},"value":1}
+{"key_to_message_ms":{"p50":19.887988999999997,"p90":26.243118,"p99":47.752736,"max":94.167752,"n":60},"peak_rss_mib":337.19921875}
+exit 0
+load: 1.02 1.66 2.99 2/3372 2204721
+$ study_time <large>/study.json <voxstrata 0.3.0-rc.1> <runs> 10 <picture>
+{"window_px":[2552.0,1376.0]}
+{"run":"Done { seconds: 27.061407024 }","folder":"<runs>/large-002","from_the_click_s":{"started":0.013761017,"store_told":0.239105481,"first_time_drawn":4.070570895,"ended_and_drawn":27.273782686},"peak_rss_mib":408.4921875}
+{"typing_beside_a_result":true,"views_turn":false,"seconds":10.027509318,"keys":94,"fps":127.74857238980827,"frame_ms":{"p50":6.7810250000000005,"p90":8.688701,"p99":20.246025,"max":97.056034,"n":1281},"value":1}
+{"typing_beside_a_result":true,"views_turn":true,"seconds":10.077859976,"keys":92,"fps":69.85610056862731,"frame_ms":{"p50":12.372746000000001,"p90":19.643635,"p99":21.678472,"max":80.69692500000001,"n":704},"value":1}
+{"key_to_message_ms":{"p50":21.917959,"p90":37.556228,"p99":92.82461599999999,"max":106.914819,"n":60},"peak_rss_mib":432.12890625}
+exit 0
+load: 1.75 1.83 2.95 2/3359 2207017
+$ study_time <channel>/study.json <voxstrata 0.3.0-rc.1> <runs> 10 <picture>
+{"window_px":[2552.0,1376.0]}
+{"run":"Done { seconds: 0.253675654 }","folder":"<runs>/channel-009","from_the_click_s":{"started":0.010082884,"store_told":0.138088185,"first_time_drawn":0.556927156,"ended_and_drawn":0.556927156},"peak_rss_mib":298.79296875}
+{"typing_beside_a_result":true,"views_turn":false,"seconds":10.025489007,"keys":94,"fps":135.25524780419323,"frame_ms":{"p50":6.501125,"p90":8.393259,"p99":20.224602,"max":83.193884,"n":1356},"value":1}
+{"key_to_message_ms":{"p50":21.288931,"p90":26.178731,"p99":36.421105000000004,"max":36.945926,"n":60},"peak_rss_mib":324.43359375}
+exit 0
+load: 1.26 1.70 2.87 2/3346 2208264
+$ study_time <block>/study.json <voxstrata 0.3.0-rc.1> <runs> 10 <picture>
+{"window_px":[2552.0,1376.0]}
+{"run":"Done { seconds: 0.483067622 }","folder":"<runs>/block-005","from_the_click_s":{"started":0.015758248,"store_told":0.129854366,"first_time_drawn":0.55745355,"ended_and_drawn":0.55745355},"peak_rss_mib":302.6875}
+{"typing_beside_a_result":true,"views_turn":false,"seconds":10.000497113,"keys":94,"fps":137.8931451524934,"frame_ms":{"p50":6.402749999999999,"p90":8.445202,"p99":20.488557,"max":85.06885,"n":1379},"value":1}
+{"typing_beside_a_result":true,"views_turn":true,"seconds":10.081957244,"keys":92,"fps":69.62933714262437,"frame_ms":{"p50":12.094354,"p90":19.65948,"p99":22.220595,"max":80.94707299999999,"n":702},"value":1}
+{"key_to_message_ms":{"p50":20.074196999999998,"p90":35.784772,"p99":48.757137,"max":88.082244,"n":60},"peak_rss_mib":337.296875}
+exit 0
+load: 0.87 1.55 2.77 3/3367 2210095
+$ study_time <large>/study.json <voxstrata 0.3.0-rc.1> <runs> 10 <picture>
+{"window_px":[2552.0,1376.0]}
+{"run":"Done { seconds: 26.950532637 }","folder":"<runs>/large-003","from_the_click_s":{"started":0.012057979,"store_told":0.237456502,"first_time_drawn":3.784349005,"ended_and_drawn":27.174902021},"peak_rss_mib":424.28515625}
+{"typing_beside_a_result":true,"views_turn":false,"seconds":10.004957084,"keys":92,"fps":129.63573847549748,"frame_ms":{"p50":6.746808,"p90":8.614732,"p99":20.405510000000003,"max":82.257818,"n":1297},"value":1}
+{"typing_beside_a_result":true,"views_turn":true,"seconds":10.015900177,"keys":90,"fps":70.58776420550981,"frame_ms":{"p50":12.261579999999999,"p90":19.626193999999998,"p99":21.838122000000002,"max":81.129443,"n":707},"value":1}
+{"key_to_message_ms":{"p50":20.419265999999997,"p90":37.694601,"p99":82.21339499999999,"max":96.111555,"n":60},"peak_rss_mib":451.1953125}
+exit 0
+load: 1.91 1.86 2.79 2/3361 2212430
+$ study_time <channel>/study.json <voxstrata 0.3.0-rc.1> <runs> 10 <picture>
+{"window_px":[2552.0,1376.0]}
+{"run":"Done { seconds: 0.243896319 }","folder":"<runs>/channel-010","from_the_click_s":{"started":0.014706145,"store_told":0.140777211,"first_time_drawn":0.580796347,"ended_and_drawn":0.580796347},"peak_rss_mib":294.58984375}
+{"typing_beside_a_result":true,"views_turn":false,"seconds":10.003130762,"keys":92,"fps":130.2592189387197,"frame_ms":{"p50":6.829161,"p90":8.53232,"p99":20.067459,"max":95.658153,"n":1303},"value":1}
+{"key_to_message_ms":{"p50":22.577804,"p90":37.104042,"p99":109.07225600000001,"max":119.705365,"n":60},"peak_rss_mib":321.02734375}
+exit 0
+load: 1.76 1.83 2.75 2/3382 2213747
+$ study_time <block>/study.json <voxstrata 0.3.0-rc.1> <runs> 10 <picture>
+{"window_px":[2552.0,1376.0]}
+{"run":"Done { seconds: 0.543585992 }","folder":"<runs>/block-006","from_the_click_s":{"started":0.010307991,"store_told":0.124144339,"first_time_drawn":0.569655446,"ended_and_drawn":0.573777449},"peak_rss_mib":301.22265625}
+{"typing_beside_a_result":true,"views_turn":false,"seconds":10.001387041,"keys":94,"fps":133.7814439652181,"frame_ms":{"p50":6.469681,"p90":8.536911,"p99":19.961371,"max":94.983482,"n":1338},"value":1}
+{"typing_beside_a_result":true,"views_turn":true,"seconds":10.123566579,"keys":92,"fps":72.20775349236729,"frame_ms":{"p50":11.986289000000001,"p90":19.661030999999998,"p99":22.830736,"max":98.341577,"n":731},"value":1}
+{"key_to_message_ms":{"p50":20.309311,"p90":35.413112,"p99":37.287862,"max":97.314125,"n":60},"peak_rss_mib":340.0546875}
+exit 0
+load: 1.53 1.74 2.67 2/3353 2215354
+$ study_time <large>/study.json <voxstrata 0.3.0-rc.1> <runs> 10 <picture>
+{"window_px":[2552.0,1376.0]}
+{"run":"Done { seconds: 27.122086718 }","folder":"<runs>/large-004","from_the_click_s":{"started":0.014501351,"store_told":0.238905405,"first_time_drawn":4.016881291,"ended_and_drawn":27.328020717},"peak_rss_mib":409.37890625}
+{"typing_beside_a_result":true,"views_turn":false,"seconds":10.030295439,"keys":94,"fps":136.38681017120538,"frame_ms":{"p50":6.392209,"p90":8.418412,"p99":20.620129000000002,"max":83.033298,"n":1368},"value":1}
+{"typing_beside_a_result":true,"views_turn":true,"seconds":10.094498622,"keys":92,"fps":70.03814914186631,"frame_ms":{"p50":12.238150999999998,"p90":19.694613999999998,"p99":21.718947999999997,"max":84.657636,"n":707},"value":1}
+{"key_to_message_ms":{"p50":20.336099,"p90":37.794862,"p99":91.84024000000001,"max":95.083307,"n":60},"peak_rss_mib":436.20703125}
+exit 0
+
+## In Chrome
+
+Chrome 159.0.8154.112, headless, by chrome-devtools-axi, with
+--enable-unsafe-webgpu --ignore-gpu-blocklist --enable-features=Vulkan --use-angle=vulkan
+The page and the studies (<s>) from one server on 127.0.0.1. For each address, in a window of 2560 x 1440:
+
+$ chrome-devtools-axi open "<server>/<address>"
+$ chrome-devtools-axi eval --full "$(sed '/^\/\//d' docs/results/m3-perf.js)"
+
+avascular is crates/voxstrata-compute/tests/browser_cases/avascular. The memory is the proportional
+share (Pss of /proc/<pid>/smaps_rollup) of the browser's processes; the largest renderer is Studio's page.
+
+== ?store=<s>/channel/result.zarr&p1.var=S
+result: {"viewport":[2560,1440,1],"isolated":false,"first_picture_s":1.2972000000476838}
+== ?store=<s>/channel/result.zarr&p1.var=S
+result: {"viewport":[2560,1440,1],"isolated":false,"first_picture_s":1.3773999999761581}
+== ?store=<s>/channel/result.zarr&p1.var=S
+result: {"viewport":[2560,1440,1],"isolated":false,"first_picture_s":1.2635}
+== ?store=<s>/channel/result.zarr&p1.var=S
+result: {"viewport":[2560,1440,1],"isolated":false,"first_picture_s":1.28}
+== ?builder=<s>/channel/study.json&store=<s>/channel/result.zarr&p1.var=S&theme=light
+result: {"viewport":[2560,1440,1],"isolated":true,"first_picture_s":1.445979999959469,"typing":{"seconds":10.101899999976158,"keys":102,"fps":60.087706273219155,"frame_ms":{"p50":16.459999978542328,"p90":28.4200000166893,"p99":29.189999997615814,"max":34.610000014305115,"n":607},"value":1,"worker":true,"worker_max_gap_ms":17.25499999523163},"key_to_message_ms":{"p50":49.625,"p90":53.160000026226044,"p99":55.189999997615814,"max":58.855000019073486,"n":60},"value":1,"js_heap_mib":3.424406051635742}
+== ?builder=<s>/channel/study.json&store=<s>/channel/result.zarr&p1.var=S
+result: {"viewport":[2560,1440,1],"isolated":true,"first_picture_s":1.4466800000071525,"typing":{"seconds":10.105365000009536,"keys":102,"fps":60.06710296950453,"frame_ms":{"p50":16.540000021457672,"p90":28.389999985694885,"p99":29.064999997615814,"max":31.685000002384186,"n":607},"value":1,"worker":true,"worker_max_gap_ms":18.415000021457672},"key_to_message_ms":{"p50":49.12999999523163,"p90":54.22999995946884,"p99":56.814999997615814,"max":60.27500003576279,"n":60},"value":1,"js_heap_mib":3.3521671295166016}
+== ?builder=<s>/block/study.json&store=<s>/block/result.zarr&p1.var=S
+result: {"viewport":[2560,1440,1],"isolated":true,"first_picture_s":1.4236850000023842,"typing":{"seconds":10.114060000002384,"keys":102,"fps":60.01546362191414,"frame_ms":{"p50":16.584999978542328,"p90":28.69999998807907,"p99":29.469999969005585,"max":33.02999997138977,"n":607},"value":1,"worker":true,"worker_max_gap_ms":17.814999997615814},"key_to_message_ms":{"p50":49.185000002384186,"p90":53.25500005483627,"p99":57.3299999833107,"max":57.6350000500679,"n":60},"value":1,"js_heap_mib":3.868374824523926}
+== ?builder=<s>/large/study.json&store=<s>/large/result.zarr&p1.var=S
+result: {"viewport":[2560,1440,1],"isolated":true,"first_picture_s":1.452789999961853,"typing":{"seconds":10.105094999969005,"keys":102,"fps":60.06870791436022,"frame_ms":{"p50":16.589999973773956,"p90":28.74500000476837,"p99":29.27000004053116,"max":33.30500000715256,"n":607},"value":1,"worker":true,"worker_max_gap_ms":17.025000035762787},"key_to_message_ms":{"p50":50.18000000715256,"p90":54.844999969005585,"p99":56.70999997854233,"max":56.75,"n":60},"value":1,"js_heap_mib":3.232987403869629}
+== ?builder=<s>/large/study.json&store=<s>/large/result.zarr&p1.var=S&p1.view=3d
+result: {"viewport":[2560,1440,1],"isolated":true,"first_picture_s":1.5091100000143052,"typing":{"seconds":10.108370000004768,"keys":102,"fps":60.04924631762724,"frame_ms":{"p50":16.5900000333786,"p90":28.835000038146973,"p99":29.725000023841858,"max":31.84500002861023,"n":607},"value":1,"worker":true,"worker_max_gap_ms":16.990000009536743},"key_to_message_ms":{"p50":48.8649999499321,"p90":53.5900000333786,"p99":58.13499999046326,"max":59.25499999523163,"n":60},"value":1,"js_heap_mib":3.8344526290893555}
+-- memory, large study and its result shown
+--type=gpu-process 127 MiB PSS
+--type=renderer 54 MiB PSS
+--type=renderer 21 MiB PSS
+--type=renderer 524 MiB PSS
+--type=renderer 13 MiB PSS
+== ?scene=lobule2d
+result: {"viewport":[2560,1440,1],"isolated":true,"from_the_click_ms":{"first_time_written":471.63499999046326,"first_time_drawn":1175.3299999833107,"ended":2123.4300000071526},"state":"done","why":null,"times":31,"cores":20}
+== ?scene=lobule2d
+result: {"viewport":[2560,1440,1],"isolated":true,"from_the_click_ms":{"first_time_written":470.2450000047684,"first_time_drawn":904.3799999952316,"ended":2151.889999985695},"state":"done","why":null,"times":31,"cores":20}
+== ?scene=lobule2d
+result: {"viewport":[2560,1440,1],"isolated":true,"from_the_click_ms":{"first_time_written":638.3349999785423,"first_time_drawn":1018.839999973774,"ended":3668.810000002384},"state":"done","why":null,"times":31,"cores":20}
+== ?builder=<s>/avascular/study.json (an earlier m3-perf.js, which stopped at the end of the run)
+result: {"viewport":[2560,1440,1],"isolated":true,"from_the_click_ms":{"first_time_written":214.78500002622604,"first_time_drawn":null,"ended":214.78500002622604},"state":"done","why":null,"times":3,"cores":20}
+== ?builder=<s>/avascular/study.json
+result: {"viewport":[2560,1440,1],"isolated":true,"from_the_click_ms":{"first_time_written":205.0649999976158,"first_time_drawn":710.4050000309944,"ended":205.0649999976158},"state":"done","why":null,"times":3,"cores":20}
+== ?builder=<s>/avascular/study.json
+result: {"viewport":[2560,1440,1],"isolated":true,"from_the_click_ms":{"first_time_written":231.00999999046326,"first_time_drawn":736.8349999785423,"ended":231.00999999046326},"state":"done","why":null,"times":3,"cores":20}
+== ?builder=<s>/avascular/study.json
+result: {"viewport":[2560,1440,1],"isolated":true,"from_the_click_ms":{"first_time_written":212.87999999523163,"first_time_drawn":709.4350000023842,"ended":212.87999999523163},"state":"done","why":null,"times":3,"cores":20}
+-- memory, after the runs in the browser
+== ?scene=lobule2d
+result: {"viewport":[2560,1440,1],"isolated":true,"from_the_click_ms":{"first_time_written":603.5699999928474,"first_time_drawn":980.7900000214577,"ended":3618.685000002384},"state":"done","why":null,"times":31,"cores":20}
+--type=gpu-process 205 MiB PSS
+--type=renderer 51 MiB PSS
+--type=renderer 19 MiB PSS
+--type=renderer 649 MiB PSS
+--type=renderer 29 MiB PSS
+--type=renderer 12 MiB PSS

@@ -8,23 +8,38 @@ it replaces voxstrata-viewer, the slideviz viewer and visfem.
 Its renderer, `voxstrata-render`, is a standalone wgpu crate with no dependency on any UI toolkit,
 on voxstrata or on a file format, for use in other applications.
 
-Status: v0.1.0 is released (milestone M1, the voxel results); this is milestone M2, not tagged yet:
-parity with voxstrata-viewer. Results of voxels (result/5) and of finite elements (result/4),
-geometries (geometry/1) and slides (OME-Zarr); slices, the 3D cutaway, volume and iso-surfaces,
-probe and pins, time courses, vessels, flow, totals; following a run, the lobule and HCC demos run
-in the browser; the whole view in a link, and the `<voxstrata-studio>` element for other pages;
-headless pictures and movies. `docs/retiring-voxstrata-viewer.md` says what replaces the viewer.
+Status: v0.1.0 is released (milestone M1, the voxel results). Built since and not released yet:
+
+- **M2, parity with voxstrata-viewer.** Results of voxels (result/5) and of finite elements
+  (result/4), geometries (geometry/1) and slides (OME-Zarr); slices, the 3D cutaway, volume and
+  iso-surfaces, probe and pins, time courses, vessels, flow, totals; following a run, the demos run
+  in the browser; the whole view in a link, and the `<voxstrata-studio>` element for other pages;
+  headless pictures and movies. `docs/retiring-voxstrata-viewer.md` says what replaces the viewer.
+- **M3, the model builder.** Studies opened, edited, checked, saved and run, on this machine, in the
+  browser or on a server; scenes drawn before a run; the model editor of voxstrata-models started
+  and shown from Studio. `docs/results/m3-builder.md` says what was built, and
+  `docs/results/m3-rulings.md` what is open.
+
 The design is `docs/superpowers/specs/2026-12-19-voxstrata-render-design.md` in the voxstrata
-repository; the plans are `docs/plans/`, the results of each milestone `docs/results/`.
+repository, that of the builder `docs/specs/2026-12-23-m3-model-builder-design.md`; the plans are
+`docs/plans/`, the results of each milestone `docs/results/`.
 
-## Build mode
+## Building a study
 
-`voxstrata-studio <study.json>` opens a study to be edited: its outline, a form for each section, the
-messages of its check, undo and save. "New study" in the start window begins one.
+`voxstrata-studio <study.json>` opens a study (study/1 with its scene/1) to be edited: its outline, a
+form for each section, its scene drawn, and the messages of its check as you type. "New study" in the
+start window begins one, and "Take in an archive" unpacks one of the model editor.
 
-"Run" runs the study on this machine, or in a page in the browser itself, or on a
-`voxstrata serve` server. A server runs the file it has: Studio sends it the path of the study in
-its served directory, and never the study.
+"Run" runs the study on one of three targets, and the result fills in the views as it is written:
+
+- **this machine**: `voxstrata run` in a folder of its own. It needs the `voxstrata` program, named in
+  the settings, by `VOXSTRATA_BIN` or on the `PATH`;
+- **the browser**, on the web: lobules, a mesh you supply, and simple tissue without vessels;
+- **a `voxstrata serve` server**, which runs the file it has: Studio sends it the path of the study
+  in its served directory, and never the study.
+
+"Model editor" starts the composition editor of voxstrata-models and opens it in your browser.
+[docs/builder.md](docs/builder.md) is the guide to all of it.
 
 ## Headless
 
@@ -50,12 +65,13 @@ and Edge from a folder of this machine. A store of
 | `voxstrata-io` | readers: Zarr v3/OME-Zarr, voxstrata contracts, VTK, slides, DICOM, NIfTI |
 | `voxstrata-pipeline` | the demand-driven filter graph |
 | `voxstrata-kernels` | GPU compute kernels with CPU twins: brick statistics, log histograms, marching cubes, contours |
-| `voxstrata-doc` | the view/1 document, the study being built, commands, undo |
-| `voxstrata-compute` | local, SSH, Slurm, voxstrata serve and browser runs |
+| `voxstrata-doc` | the view/1 document, the study being built and its check, commands, undo |
+| `voxstrata-compute` | runs on this machine, in the browser and on `voxstrata serve`; meshes; the model editor's service (SSH and Slurm come later) |
 | `voxstrata-ui` | the Graphite design system on egui |
 | `voxstrata-studio` | the application (native) |
 | `voxstrata-studio-web` | the web entry (wasm, WebGPU) |
 | `voxstrata-batch` | headless pictures and movies of a document |
+| `voxstrata-devhost` | for the tests: a file server, a fake simulator and a fake model editor |
 
 `cargo xtask check-deps` checks that every crate depends only on the crates below it.
 
