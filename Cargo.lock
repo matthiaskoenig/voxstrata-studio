@@ -4714,7 +4714,7 @@ checksum = "0b928f33d975fc6ad9f86c8f283853ad26bdd5b10b7f1542aa2fa15e2289105a"
 
 [[package]]
 name = "voxstrata-batch"
-version = "0.1.0"
+version = "0.2.0"
 dependencies = [
  "futures-util",
  "glam",
@@ -4733,7 +4733,7 @@ dependencies = [
 
 [[package]]
 name = "voxstrata-compute"
-version = "0.1.0"
+version = "0.2.0"
 dependencies = [
  "axum",
  "base64 0.23.1",
@@ -4762,7 +4762,7 @@ dependencies = [
 
 [[package]]
 name = "voxstrata-data"
-version = "0.1.0"
+version = "0.2.0"
 dependencies = [
  "contracts",
  "glam",
@@ -4776,7 +4776,7 @@ dependencies = [
 
 [[package]]
 name = "voxstrata-devhost"
-version = "0.1.0"
+version = "0.2.0"
 dependencies = [
  "miniz_oxide 0.8.9",
  "serde_json",
@@ -4785,7 +4785,7 @@ dependencies = [
 
 [[package]]
 name = "voxstrata-doc"
-version = "0.1.0"
+version = "0.2.0"
 dependencies = [
  "contracts",
  "fastrand",
@@ -4808,7 +4808,7 @@ dependencies = [
 
 [[package]]
 name = "voxstrata-io"
-version = "0.1.0"
+version = "0.2.0"
 dependencies = [
  "contracts",
  "crc32c",
@@ -4840,7 +4840,7 @@ dependencies = [
 
 [[package]]
 name = "voxstrata-kernels"
-version = "0.1.0"
+version = "0.2.0"
 dependencies = [
  "bytemuck",
  "naga",
@@ -4854,7 +4854,7 @@ dependencies = [
 
 [[package]]
 name = "voxstrata-pipeline"
-version = "0.1.0"
+version = "0.2.0"
 dependencies = [
  "glam",
  "pollster 0.4.0",
@@ -4867,7 +4867,7 @@ dependencies = [
 
 [[package]]
 name = "voxstrata-render"
-version = "0.1.0"
+version = "0.2.0"
 dependencies = [
  "bytemuck",
  "glam",
@@ -4881,7 +4881,7 @@ dependencies = [
 
 [[package]]
 name = "voxstrata-studio"
-version = "0.1.0"
+version = "0.2.0"
 dependencies = [
  "base64 0.23.1",
  "contracts",
@@ -4928,7 +4928,7 @@ dependencies = [
 
 [[package]]
 name = "voxstrata-studio-web"
-version = "0.1.0"
+version = "0.2.0"
 dependencies = [
  "eframe",
  "egui",
@@ -4948,7 +4948,7 @@ dependencies = [
 
 [[package]]
 name = "voxstrata-ui"
-version = "0.1.0"
+version = "0.2.0"
 dependencies = [
  "contracts",
  "eframe",
@@ -5838,7 +5838,7 @@ checksum = "e450f9b2ed1dff33c94c12589a87338689467b9c4f5d8a5710bd09a847d2c8a7"
 
 [[package]]
 name = "xtask"
-version = "0.1.0"
+version = "0.2.0"
 dependencies = [
  "flate2",
  "serde_json",

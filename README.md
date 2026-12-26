@@ -8,7 +8,7 @@ it replaces voxstrata-viewer, the slideviz viewer and visfem.
 Its renderer, `voxstrata-render`, is a standalone wgpu crate with no dependency on any UI toolkit,
 on voxstrata or on a file format, for use in other applications.
 
-Status: v0.1.0 is released (milestone M1, the voxel results). Built since and not released yet:
+Status: v0.2.0 is released. Since v0.1.0 (milestone M1, the voxel results) it holds:
 
 - **M2, parity with voxstrata-viewer.** Results of voxels (result/5) and of finite elements
   (result/4), geometries (geometry/1) and slides (OME-Zarr); slices, the 3D cutaway, volume and
