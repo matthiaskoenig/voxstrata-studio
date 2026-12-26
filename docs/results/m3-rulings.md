@@ -147,6 +147,53 @@ Decisions of taste have their own page with pictures:
 53. A switch that is off has, in the light theme, an edge in the colour of quiet text. A hairline is
     lost on a light ground.
 
+### After the first run of CI
+
+54. `cargo xtask web-e2e` is no job of CI. Its workflow (`.github/workflows/web-e2e.yml`) is started
+    by hand only; `ci.yml` does not call it, and `pages.yml` deploys as it did before M3, without
+    waiting for it. A hosted runner has no graphics card: Chrome draws WebGPU in software there, the
+    one run took 110 minutes, and 10 of the 117 checks failed
+    ([open item 4](#open-items)). A job of two hours cannot gate a pull request, and checks that
+    bound frames and times cannot hold without a GPU. The checks are run with `cargo xtask web-e2e`
+    on a machine with a graphics card before a release. What it costs: nothing checks the page in
+    a browser for a pull request, and what is deployed to GitHub Pages was not driven in a browser
+    by CI; a fault of the page is found only by whoever runs the command. If wrong: a runner with
+    a GPU (self-hosted, or a larger hosted one) makes it a job again with `workflow_call` and one
+    line in each of the two workflows.
+55. The workers a link names stay in the link, also where they are all the machine has
+    (`workers=3` on four threads). Only the Cores input set to all the machine has is no choice,
+    and leaves `workers` out. Before, such a link lost its `workers` on that machine, and ran on
+    every core of a larger one. The hosted runner has four threads, and the check of the element's
+    run failed there for this. What it costs: a link someone wrote by hand with all the cores of
+    a small machine keeps that number on a large one.
+
+56. A process's log is closed before its end is told, and the folder of a finished mesh is given
+    its name again and again for two seconds where Windows refuses it. On Windows every mesh
+    failed with "Access is denied": a folder with an open file in it cannot be renamed there, and
+    the log of the mesher was open in it. The retry is for a program that looks through new
+    files and holds one for a moment. What it costs: a mesh that cannot be put in place on
+    Windows is said two seconds later.
+57. A word of the simulator's error that starts at a root is a path on every system, also without
+    a drive on Windows (`/home/a/cells/time/result.zarr`). Before, `cells` in such a path was
+    taken for the section of the study on Windows. What it costs: nothing known.
+58. What the tests leave out on Windows and macOS, each said at its place in the test:
+    - Windows has no way to ask a program to end that it could refuse, so
+      `the_window_draws_while_a_run_is_stopping` does not check there that the kill was waited
+      for; and `a_stopped_mesh_leaves_no_half_mesh_in_the_store_of_meshes` (compute) does not
+      check there that the folder is gone, as the stop ends the simulator alone and what it
+      started keeps the folder (open item 1).
+    - The checks that nothing is left of a process (`supervised::nothing_is_left_of`) read
+      process groups and run on Unix alone.
+    - Windows takes a folder's name with a space at its end for the name without it, so the
+      Settings do not say "It ends with a space." there, and the test passes that case over.
+    - Windows names a program found on `PATH` with the ending as its list of endings writes it
+      (`python.EXE` for `python.exe`). It is the same file; the test expects that spelling there
+      (open item 14).
+    - macOS lets a second program listen on a port that is held, so xtask's
+      `a_port_that_is_held_refuses` runs elsewhere; an ignored signal is open item 13; and
+      `closing_stops_the_service_while_the_window_draws` asks for 10 frames there in place of 20.
+    What it costs: these behaviours are not held by a test on that system.
+
 ## Accepted limits
 
 - On macOS, Cmd+Q cannot be asked about. Studio stops the run without a question.
@@ -174,16 +221,35 @@ Decisions of taste have their own page with pictures:
    the Arrow files of the trees. It needs one reader and one layer.
 3. **The model editor in a window of Studio's own** (approach D of the design). It is a tab of the browser
    until a webview may be installed.
-4. **The CI job for `cargo xtask web-e2e` has never run.** It is written
-   (`.github/workflows/web-e2e.yml`: Chrome for Testing 159.0.8154.112, chrome-devtools-axi 0.1.46,
-   lavapipe, the whole command, the pictures kept where it fails), `ci.yml` calls it, and `pages.yml`
-   deploys only after it. The branch was not pushed, so nobody has seen it on a hosted runner. To expect
-   there: the checks that time frames (a gap of 50 ms, 15 fps at 1440p) were made for a real GPU and may
-   fail on a runner's software Vulkan; the pinned Chrome is put in the place of the runner's own with a
-   symbolic link, which may need another path; that Chrome has no AppArmor profile, so the job lifts
-   Ubuntu's restriction of user namespaces for it to keep its sandbox, and nobody has seen that this is
-   enough; the job may take longer than its 120 minutes. The first
-   push has to be watched, and the timing checks left out by name there if they do not hold.
+4. **`cargo xtask web-e2e` does not hold on a hosted runner, and is not run by CI**
+   ([ruling 54](#after-the-first-run-of-ci)). The job ran once, for the first push of the branch
+   (Chrome for Testing 159.0.8154.112, chrome-devtools-axi 0.1.46, WebGPU on lavapipe, four
+   threads): the pinned Chrome started with its sandbox, the run took 110 minutes of the 120 it
+   had, and 10 of the 117 checks failed. All 117 pass on a machine with a GPU. The ten:
+   - `a_run_in_the_element_takes_its_scene_and_workers_and_says_why_it_is_on_one_core`: a fault
+     of Studio, on any machine of four threads. Fixed (ruling 55), and seen to pass on four cores.
+   - `main_thread_blocks_do_not_stall_the_view` (gaps of 2 to 3.4 s between frames) and
+     `a_geometry_store_opens_and_draws` (34 frames while orbiting): the bounds on frames, made for
+     a GPU.
+   - `a_lobule_study_runs_from_the_builder_and_fills` (the palette did not open within 60 s after
+     the run), `a_run_ends_with_its_worker_and_with_its_page` (the run was broken, as it should
+     be, but the study was not checked again yet when the check looked) and
+     `a_hidden_page_follows_its_run_and_shows_the_newest_time_again` (16 passes of the window
+     counted while the page was hidden): seen only on the hosted runner. Each passes here, also
+     with the browser held to four cores.
+   - `the_hcc_page_holds_at_390_and_1280_px` (the picture of the dark 3D view was white) and
+     `the_wheel_scrolls_the_page_and_zooms_with_ctrl_or_once_the_element_is_clicked` (at 360 px
+     the hint found no room clear of the panel's overlays, and covered the one at the bottom
+     left): seen only on the hosted runner. Both pass here, also with the browser held to four
+     cores. The runner has other fonts, and the hint is laid out by the browser: a hint that is
+     wider there is the likely cause, and nobody has seen it.
+   - `the_run_page_holds_at_390_and_1280_px` (at 1280 px the views grew by 22 px and the time
+     bar went down by 34 px as output times came). Here it failed once in 18 runs, at 390 px in
+     the slab's page, and the message of that run was not kept. So something does move in a
+     rare order of events, and it is not found.
+   - `the_elements_wasm_tests_pass_in_chrome`: it ended without a result and said nothing. The
+     same tests pass in the `wasm` job, with the runner's own Chrome. The check now says the last
+     lines of what it ran.
 5. **What is left of `app.rs`**: 2263 lines, and beside it `app/build.rs` (1881), `app/link.rs` (1481),
    `app/views.rs` (1163), `app/points.rs` (958), `app/start.rs` (915) and `app/access.rs` (873), whose name
    says little: it holds construction, accessors, screenshots and a few actions.
@@ -209,6 +275,15 @@ Decisions of taste have their own page with pictures:
     and with a button in the model editor's dialog, whose name does not say so. A window narrower than 720
     points shows none in View mode either. Proposal: the gear of View mode, with the same menu, in both title
     bars, left of the search; in a narrow window the command stays the only way, as for the model editor.
+13. **On macOS a signal that was ignored when Studio started ends it all the same.** A Studio under
+    `nohup`, or in the background of a script, is to stay when SIGHUP or SIGINT comes. Linux says in
+    `/proc` what was ignored at the start. macOS says it only through `sigaction`, which is `unsafe`
+    code, and the workspace forbids that (as for open item 1). So Studio is ended there, in order: its
+    programs stopped and its files finished. The test of it
+    (`a_signal_that_was_ignored_at_the_start_stays_ignored`) runs on Linux alone.
+14. **On Windows a program found on `PATH` is named with the ending in capitals** (`python.EXE`),
+    as `PATHEXT` or Studio's own list writes it, and not as the file is named. It starts the same
+    file. To name it as the folder does, the folder has to be read for it.
 
 ## Small faults, still open
 

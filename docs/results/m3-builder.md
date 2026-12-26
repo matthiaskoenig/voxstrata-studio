@@ -59,7 +59,7 @@ Tests are named by their function. Those of `voxstrata-studio` are in
 | 5 | The demos | the lobule: yes. HCC: see [Left out](#left-out). The refusal of `dynamic` coupling on this machine is built | compute: `the_dynamic_exclusive_model_is_refused_here` |
 | 6 | When "Take into the builder" is offered | yes: the latest archive only | compute: `the_archive_of_a_study_is_told_and_the_answer_unchanged`; `a_study_is_taken_from_the_entry_into_the_builder` |
 | 7 | The vessels of a tree study | yes | as call 16 |
-| 8 | Stopping and closing | yes. The kill on Windows is compiled by CI and has not been seen to work by us | compute: `a_group_is_ended_with_its_grandchildren`, `a_child_that_ignores_the_first_signal_is_killed`; `the_window_draws_while_a_run_is_stopping` |
+| 8 | Stopping and closing | yes. The kill on Windows is tested by CI and has not been seen to work by us | compute: `a_group_is_ended_with_its_grandchildren`, `a_child_that_ignores_the_first_signal_is_killed`; `the_window_draws_while_a_run_is_stopping` |
 
 ## Left out
 
@@ -126,8 +126,13 @@ pass, so the two last rows are the only ones in which they ran.
 | with the real simulator (voxstrata 0.3.0-rc.1): its version, the channel run, a mesh, a run on `voxstrata serve`, and the run and the mesh through the window | 6 of 6 passed |
 | with the real service of voxstrata-models: started, its list, stopped | 2 of 2 passed |
 
-**Not run here, only CI can**: the build and the tests on macOS and on Windows. The branch was not pushed, so CI
-has not run them for this commit.
+**Not run here, only CI can**: the build and the tests on macOS and on Windows. CI runs them for
+each push of the pull request (`ci.yml`: `lint`, `pictures`, `test` on macos-15 and windows-2025,
+`wasm`). Its first runs found faults of Studio and of the tests on both; what was changed for
+them, and what the tests leave out on each system, is in
+[the rulings](m3-rulings.md#after-the-first-run-of-ci) (54 to 58). `cargo xtask web-e2e` is no
+job of CI any more (ruling 54): after these changes it was run here again, whole, on the Intel
+UHD 770, and all 117 checks passed; the workspace's tests on llvmpipe are 1945 now, all passed.
 
 ## Not verified
 
@@ -137,9 +142,10 @@ Nobody has seen these work yet:
   exporting and simulating through the page with the real service;
 - the real page of voxstrata-models in the web pane, and a ZIP downloaded from it;
 - "Open in the browser" with a real desktop browser;
-- anything of M3 on Windows or macOS, among it Cmd+Q on macOS while the editor's service runs;
+- anything of M3 on Windows or macOS by a person, among it Cmd+Q on macOS while the editor's
+  service runs: CI runs the tests there, and nobody has used the window;
 - the web Studio in Safari;
-- the CI job for `cargo xtask web-e2e` on a hosted runner (open item 4 of
-  [the rulings](m3-rulings.md#open-items));
+- `cargo xtask web-e2e` on a hosted runner: it ran once and 10 of 117 checks failed there, and
+  it is started by hand only since (open item 4 of [the rulings](m3-rulings.md#open-items));
 - in a browser: the sentence of the run panel on a page that is not served safely, and the pane's
   sentence for a frame the browser could not make. Both are tested with stand-ins.
