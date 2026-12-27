@@ -72,6 +72,10 @@ pub fn checks(
     run("a_store_opens_from_a_local_folder", &|| {
         local_folder(base, out)
     });
+    run(
+        "a_store_beside_the_page_opens_by_its_relative_address",
+        &|| beside_the_page(base),
+    );
     run("a_store_made_again_opens_from_its_old_link", &|| {
         made_again(base, out)
     });
@@ -226,6 +230,22 @@ fn object_storage(base: &str, other: &str, out: &Path) -> Result<(), String> {
         console_clean()?;
     }
     Ok(())
+}
+
+/// A store of the page's own host, named by an address relative to the page (as the examples of
+/// Studio's site are: `?store=examples/<name>/result.zarr`): opened and drawn, the address kept
+/// as it was written.
+fn beside_the_page(base: &str) -> Result<(), String> {
+    open(&format!("{base}?store=geometry-cube-quad.zarr"))?;
+    wait_for(
+        "the store beside the page is drawn",
+        Duration::from_secs(120),
+        drawn,
+    )?;
+    address_once("the relative address", |q| {
+        q.contains("store=geometry-cube-quad.zarr")
+    })?;
+    console_clean()
 }
 
 /// The volume view of a link with its opacity and density, its projection changed from the

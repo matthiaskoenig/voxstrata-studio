@@ -40,7 +40,7 @@ attributes.
 
 | Name | Value | Default |
 | --- | --- | --- |
-| `store` | The store: a URL, or a directory on this machine (natively). It is a result (result/4, result/5) or a geometry (geometry/1). The address of a server, rather than a store, lists that server's stores. A store URL's own query (a presigned URL's) is part of it, sent with each of its files, and is escaped in the link. | none |
+| `store` | The store: a URL, or a directory on this machine (natively). On the web an address relative to the page names a store of the page's own host (`store=examples/lobule-2d/result.zarr`, an example of Studio's site). It is a result (result/4, result/5) or a geometry (geometry/1). The address of a server, rather than a store, lists that server's stores. A store URL's own query (a presigned URL's) is part of it, sent with each of its files, and is escaped in the link. | none |
 | `server` | A server (`voxstrata serve`) whose stores and runs the window lists. With `store`: the server whose list the store was opened from (an address which answered as no server is not named). The window shows its list (asking for its token where the tab has none), then the store, and Back goes to the list. | none |
 | `geometry` | A geometry store (geometry/1) drawn over the store, in its um frame. Without a store, the geometry alone is the store. | none |
 | `slide` | An OME-Zarr slide drawn under the store, in its slide frame. | none |

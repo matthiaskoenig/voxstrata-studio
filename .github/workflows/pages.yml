@@ -3,7 +3,10 @@ name: pages
 # The web app on GitHub Pages: https://matthiaskoenig.github.io/voxstrata-studio/
 # (the synthetic field without a store; ?store=<url>#token=<token> opens a store of
 # `voxstrata serve --cors https://matthiaskoenig.github.io`; ?scene=lobule2d runs the lobule
-# demo in the browser, voxstrata's @voxstrata/wasm bundle beside the page under voxstrata/).
+# demo in the browser, voxstrata's @voxstrata/wasm bundle beside the page under voxstrata/), with
+# the example stores under examples/ (?store=examples/<name>/result.zarr, a geometry's
+# geometry.zarr), which
+# xtask/examples.lock.json pins among voxstrata's release assets.
 
 on:
   push:
@@ -42,6 +45,16 @@ jobs:
       - run: cargo xtask web
         env:
           VOXSTRATA_WASM_CACHE: ${{ runner.temp }}/voxstrata-wasm
+      # the example stores, their tars fetched once and checked against the sha256 of
+      # xtask/examples.lock.json by `cargo xtask examples`, which also holds the site to the
+      # 1 GB GitHub Pages publishes; nothing of them is committed
+      - uses: actions/cache@v4
+        with:
+          path: ${{ runner.temp }}/voxstrata-examples
+          key: voxstrata-examples-${{ hashFiles('xtask/examples.lock.json') }}
+      - run: cargo xtask examples
+        env:
+          VOXSTRATA_EXAMPLES_CACHE: ${{ runner.temp }}/voxstrata-examples
       - uses: actions/upload-pages-artifact@v4
         with:
           path: target/web

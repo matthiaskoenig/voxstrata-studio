@@ -3,8 +3,9 @@
 Studio does what the viewer did ([the checklist](parity/voxstrata-viewer.md),
 [the pictures side by side](results/m2-parity.md)). This page says what replaces each page of the
 viewer's site and lists every link and embed of it in voxstrata, so that the pull request there
-can be made from the list. Nothing of it is done yet: the pull request and the archiving are the
-user's steps, at the end of [the rulings](results/m2-rulings.md).
+can be made from the list. The example stores are on Studio's site and the open points are
+decided ([below](#what-was-decided)); the pull request in voxstrata and the archiving follow, at
+the end of [the rulings](results/m2-rulings.md).
 
 There is no compatibility with the viewer's addresses: Studio's link has its own names
 ([docs/url.md](url.md)), and a link of the viewer opens nothing in Studio. Every link is
@@ -14,43 +15,64 @@ rewritten once, by the tables below.
 
 | Page of the viewer | What it showed | In Studio, as a page | In Studio, in a docs page |
 |---|---|---|---|
-| `showcase/app/` | a 2D lobule (result/4) | `?store=<2D example>` | `<voxstrata-studio store="<2D example>">` |
-| `showcase/app3d/` | a 3D lobule (result/4), opened in 3D | `?store=<3D example>&p1.view=3d` | `<voxstrata-studio store="<3D example>" p1.view="3d">` |
-| `showcase/vessels/` | the vessel tree example (result/4) | `?store=<vessel example>&p1.view=3d` | `<voxstrata-studio store="<vessel example>" p1.view="3d">` |
-| `showcase/voxel/` | the voxel example (result/5) | `?store=<voxel example>` | `<voxstrata-studio store="<voxel example>">` |
+| `showcase/app/` | a 2D lobule (result/4) | `?store=examples/lobule-2d/result.zarr` | `<voxstrata-studio store="https://matthiaskoenig.github.io/voxstrata-studio/examples/lobule-2d/result.zarr">` |
+| `showcase/app3d/` | a 3D lobule (result/4), opened in 3D | `?store=examples/lobule-3d/result.zarr&p1.view=3d` | `<voxstrata-studio store="https://matthiaskoenig.github.io/voxstrata-studio/examples/lobule-3d/result.zarr" p1.view="3d">` |
+| `showcase/vessels/` | the vessel tree example (result/4) | `?store=examples/vessels-ged/result.zarr&p1.view=3d` | `<voxstrata-studio store="https://matthiaskoenig.github.io/voxstrata-studio/examples/vessels-ged/result.zarr" p1.view="3d">` |
+| `showcase/voxel/` | the voxel example (result/5) | `?store=examples/voxel-bile-1000um/result.zarr` | `<voxstrata-studio store="https://matthiaskoenig.github.io/voxstrata-studio/examples/voxel-bile-1000um/result.zarr">` |
+| `showcase/trees/` | the cube trees (geometry/1), five sets of 10 to 100,000 terminals a tree | `?store=examples/cube-quad-1000/geometry.zarr` | `<voxstrata-studio store="https://matthiaskoenig.github.io/voxstrata-studio/examples/cube-quad-1000/geometry.zarr">` |
 | `showcase/lobule/`, `showcase/lobule-demo/` | the lobule demo, run in the browser | `?scene=lobule2d`, `?scene=slab3d`, `?scene=slab3d150` | `<voxstrata-studio scene="lobule2d">` |
 | `showcase/hcc/`, `showcase/hcc-demo/` | the HCC demo, run in the browser | `?scene=hcc` | `<voxstrata-studio scene="hcc">` |
 | `showcase/app/?store=<server>#token=<token>` | the stores of `voxstrata serve` | `?server=<server>#token=<token>` | the `server` attribute and the element's `token` property |
 | `index.md`, `serve.md` | the manual | [README](../README.md), [docs/url.md](url.md) | |
-| `results/` | two results of the viewer itself | none (open point 3) | |
+| `results/` | two results of the viewer itself | none: the two pages move into voxstrata's `docs/results/` (decision 3) | |
 
 The page is `https://matthiaskoenig.github.io/voxstrata-studio/`; the element is defined by `element.js` beside it
 ([The element](url.md#the-element)):
 
 ```html
 <script type="module" src="https://matthiaskoenig.github.io/voxstrata-studio/element.js"></script>
-<voxstrata-studio store="<voxel example>" p1.view="3d"></voxstrata-studio>
+<voxstrata-studio store="https://matthiaskoenig.github.io/voxstrata-studio/examples/voxel-bile-1000um/result.zarr" p1.view="3d"></voxstrata-studio>
 ```
 
 A run in an element is on all cores only where the page around it is cross-origin isolated;
 elsewhere it runs on one core and says why. Studio's own page isolates itself.
 
-### Open points, for the user
+### The example stores
 
-1. **Where the example stores live.** `<2D example>`, `<3D example>`, `<vessel example>` and
-   `<voxel example>` stand for the addresses of the stores. The viewer's site carries them
-   (`https://matthiaskoenig.github.io/voxstrata-viewer/showcase/<page>/example/result.zarr`), made from the assets its `showcase.lock.json`
-   pins. Studio's site carries no store. Either Studio's `pages` workflow downloads the same
-   assets and serves them (proposed: the links then depend on nothing retired), or the links name
-   the viewer's site, which must then stay up after the archiving. That a store of another origin
-   opens from GitHub Pages was not tried here.
-2. **The viewer's release check in voxstrata** (the job `canary` of `ci.yml`) tests the viewer's
-   `main` against each change. Proposed: the same job on Studio (`cargo test` and
-   `cargo xtask web-e2e` on the built `@voxstrata/wasm`), else voxstrata has no check of its
-   readers.
+Studio's site carries the example stores of the viewer's site, under `examples/`:
+
+| Store | Format | Its address | Opened by |
+|---|---|---|---|
+| `lobule-2d` | result/4 | `S/examples/lobule-2d/result.zarr` | `S/?store=examples/lobule-2d/result.zarr` |
+| `lobule-3d` | result/4 | `S/examples/lobule-3d/result.zarr` | `S/?store=examples/lobule-3d/result.zarr&p1.view=3d` |
+| `vessels-ged` | result/4 | `S/examples/vessels-ged/result.zarr` | `S/?store=examples/vessels-ged/result.zarr&p1.view=3d` |
+| `voxel-bile-1000um` | result/5 | `S/examples/voxel-bile-1000um/result.zarr` | `S/?store=examples/voxel-bile-1000um/result.zarr` |
+| `cube-quad-10`, `-100`, `-1000`, `-10000`, `-100000` | geometry/1 | `S/examples/cube-quad-<n>/geometry.zarr` | `S/?store=examples/cube-quad-<n>/geometry.zarr` |
+
+`S/` is `https://matthiaskoenig.github.io/voxstrata-studio/`. In a link of Studio's own page
+the store is named relative to the page, as above: the page reads it from its own host, and is
+not cross-origin isolated while it shows a store
+([docs/url.md](url.md#a-run-in-the-browser)), so nothing stands between it and the files. An
+element in a page of another site names the store by its whole address, because an address
+relative to that page would name that page's host.
+
+The stores are the release assets of voxstrata which the viewer's `showcase.lock.json` pins at
+its `main` (the showcase archive of v0.3.0-rc.1, the vessel tree example of 624d00c, the cube
+trees of 8db7f98), now pinned in `xtask/examples.lock.json` (address, sha256, format): the site
+serves what the viewer's site served. The `pages` workflow puts
+them into the built site with `cargo xtask examples`, which downloads each tar once, refuses one
+whose sha256 is not the pinned one and holds the site to the 1 GB GitHub Pages publishes (it is
+0.53 GB). Nothing of them is in the repository.
+
+### What was decided
+
+1. **The example stores live on Studio's site** (above), so no link depends on the retired site.
+2. **The viewer's release check in voxstrata** (the job `canary` of `ci.yml`, which tested the
+   viewer's `main` against each change) is replaced by one that tests Studio's readers against
+   the change.
 3. **The viewer's own results** (`results/2026-12-viewer-3d-benchmark/`,
-   `results/2026-12-lobule-3d-viewer/`) describe the viewer. Proposed: move both pages into
-   voxstrata's `docs/results/`, where they were, instead of a redirect to an archived site.
+   `results/2026-12-lobule-3d-viewer/`) move into voxstrata's `docs/results/`, where they were,
+   instead of a redirect to an archived site.
 
 ## Every link in voxstrata
 
@@ -66,8 +88,8 @@ the picture of `docs/index.md`, which links to the voxel example. The two embeds
 
 | File | Line | Link | Studio's |
 |---|---|---|---|
-| `crates/serve/src/lib.rs` | 92 | `V/showcase/app/` | `S/?store=<2D example>` |
-| `crates/serve/tests/files.rs` | 496 | `V/showcase/app/` | `S/?store=<2D example>` |
+| `crates/serve/src/lib.rs` | 92 | `V/showcase/app/` | `S/?store=examples/lobule-2d/result.zarr` |
+| `crates/serve/tests/files.rs` | 496 | `V/showcase/app/` | `S/?store=examples/lobule-2d/result.zarr` |
 | `crates/voxstrata/tests/serve.rs` | 88 | `V/showcase/app/?store={}/#token=` | `S/?server=http://127.0.0.1:8787/#token=...` |
 | `docs/architecture.md` | 6 | `V/` | `S/` |
 | `docs/architecture.md` | 260 | `https://github.com/matthiaskoenig/voxstrata-viewer` | `https://github.com/matthiaskoenig/voxstrata-studio` |
@@ -84,22 +106,22 @@ the picture of `docs/index.md`, which links to the voxel example. The two embeds
 | `docs/development.md` | 462 | `V/` | `S/` |
 | `docs/development.md` | 464 | `V/development/` | `https://github.com/matthiaskoenig/voxstrata-studio (README)` |
 | `docs/examples.md` | 20 | `V/` | `S/` |
-| `docs/examples.md` | 176 | `V/#the-example` | `S/?store=<2D example>` |
+| `docs/examples.md` | 176 | `V/#the-example` | `S/?store=examples/lobule-2d/result.zarr` |
 | `docs/examples.md` | 195 | `V/showcase/lobule-demo/` | `S/?scene=lobule2d` |
 | `docs/examples.md` | 226 | `V/showcase/lobule-demo/` | `S/?scene=lobule2d` |
 | `docs/examples.md` | 228 | `V/showcase/lobule-demo/` | `S/?scene=lobule2d` |
 | `docs/examples.md` | 252 | `V/` | `S/` |
 | `docs/examples.md` | 402 | `V/` | `S/` |
 | `docs/examples.md` | 403 | `V/#the-3d-view` | `U#a-panel` |
-| `docs/examples.md` | 407 | `V/showcase/vessels/` | `S/?store=<vessel example>&p1.view=3d&p1.var=cells.SI&time=300` |
-| `docs/examples.md` | 409 | `V/#the-vessel-tree-example` | `S/?store=<vessel example>&p1.view=3d` |
+| `docs/examples.md` | 407 | `V/showcase/vessels/` | `S/?store=examples/vessels-ged/result.zarr&p1.view=3d&p1.var=cells.SI&time=300` |
+| `docs/examples.md` | 409 | `V/#the-vessel-tree-example` | `S/?store=examples/vessels-ged/result.zarr&p1.view=3d` |
 | `docs/hcc-demo.md` | 3 | `V/showcase/hcc-demo/` | `S/?scene=hcc` |
 | `docs/index.md` | 25 | `V/showcase/lobule-demo/` | `S/?scene=lobule2d` |
 | `docs/index.md` | 26 | `V/` | `S/` |
-| `docs/index.md` | 35 | `V/showcase/voxel/?view=3d&mode=volume&vars=cells.ged&vcolour=tree&pins=33000,40000,10000;74000,62000,10000` | `S/?store=<voxel example>&p1.var=cells.ged&p1.view=3d&p1.mode=volume&p1.vessels.colour=tree&pins=33000,40000,10000;74000,62000,10000` |
+| `docs/index.md` | 35 | `V/showcase/voxel/?view=3d&mode=volume&vars=cells.ged&vcolour=tree&pins=33000,40000,10000;74000,62000,10000` | `S/?store=examples/voxel-bile-1000um/result.zarr&p1.var=cells.ged&p1.view=3d&p1.mode=volume&p1.vessels.colour=tree&pins=33000,40000,10000;74000,62000,10000` |
 | `docs/index.md` | 44 | `V/` | `S/` |
-| `docs/index.md` | 45 | `V/showcase/voxel/?view=3d&mode=volume&vars=cells.ged&vcolour=tree&pins=33000,40000,10000;74000,62000,10000` | `S/?store=<voxel example>&p1.var=cells.ged&p1.view=3d&p1.mode=volume&p1.vessels.colour=tree&pins=33000,40000,10000;74000,62000,10000` |
-| `docs/index.md` | 47 | `V/#the-run-on-the-site` | `S/?store=<voxel example>&p1.var=cells.ged&p1.view=3d&p1.mode=volume&p1.vessels.colour=tree&pins=33000,40000,10000;74000,62000,10000 (About this run)` |
+| `docs/index.md` | 45 | `V/showcase/voxel/?view=3d&mode=volume&vars=cells.ged&vcolour=tree&pins=33000,40000,10000;74000,62000,10000` | `S/?store=examples/voxel-bile-1000um/result.zarr&p1.var=cells.ged&p1.view=3d&p1.mode=volume&p1.vessels.colour=tree&pins=33000,40000,10000;74000,62000,10000` |
+| `docs/index.md` | 47 | `V/#the-run-on-the-site` | `S/?store=examples/voxel-bile-1000um/result.zarr&p1.var=cells.ged&p1.view=3d&p1.mode=volume&p1.vessels.colour=tree&pins=33000,40000,10000;74000,62000,10000 (About this run)` |
 | `docs/index.md` | 91 | `V/` | `S/` |
 | `docs/index.md` | 100 | `V/showcase/lobule-demo/` | `S/?scene=lobule2d` |
 | `docs/index.md` | 107 | `V/` | `S/` |
@@ -113,28 +135,28 @@ the picture of `docs/index.md`, which links to the voxel example. The two embeds
 | `docs/redirects.md` | 4 | `https://github.com/matthiaskoenig/voxstrata-viewer` | `https://github.com/matthiaskoenig/voxstrata-studio` |
 | `docs/redirects.md` | 5 | `V/` | `S/` |
 | `docs/redirects.md` | 13 | `V/` | `S/` |
-| `docs/redirects.md` | 14 | `V/showcase/app/` | `S/?store=<2D example>` |
-| `docs/redirects.md` | 15 | `V/showcase/app3d/` | `S/?store=<3D example>&p1.view=3d` |
-| `docs/redirects.md` | 16 | `V/showcase/vessels/` | `S/?store=<vessel example>&p1.view=3d&p1.var=cells.SI&time=300` |
-| `docs/redirects.md` | 17 | `V/showcase/voxel/` | `S/?store=<voxel example>` |
+| `docs/redirects.md` | 14 | `V/showcase/app/` | `S/?store=examples/lobule-2d/result.zarr` |
+| `docs/redirects.md` | 15 | `V/showcase/app3d/` | `S/?store=examples/lobule-3d/result.zarr&p1.view=3d` |
+| `docs/redirects.md` | 16 | `V/showcase/vessels/` | `S/?store=examples/vessels-ged/result.zarr&p1.view=3d&p1.var=cells.SI&time=300` |
+| `docs/redirects.md` | 17 | `V/showcase/voxel/` | `S/?store=examples/voxel-bile-1000um/result.zarr` |
 | `docs/redirects.md` | 18 | `V/showcase/lobule-demo/` | `S/?scene=lobule2d` |
 | `docs/redirects.md` | 19 | `V/showcase/lobule/` | `S/?scene=lobule2d` |
 | `docs/redirects.md` | 20 | `V/showcase/hcc/` | `S/?scene=hcc` |
 | `docs/redirects.md` | 21 | `V/showcase/hcc-demo/` | `S/?scene=hcc` |
-| `docs/redirects.md` | 22 | `V/results/2026-12-viewer-3d-benchmark/` | `kept: a result of the viewer (open point 3)` |
-| `docs/redirects.md` | 23 | `V/results/2026-12-lobule-3d-viewer/` | `kept: a result of the viewer (open point 3)` |
+| `docs/redirects.md` | 22 | `V/results/2026-12-viewer-3d-benchmark/` | `moved into voxstrata's docs/results/ (decision 3)` |
+| `docs/redirects.md` | 23 | `V/results/2026-12-lobule-3d-viewer/` | `moved into voxstrata's docs/results/ (decision 3)` |
 | `docs/results/2026-12-lobule-3d-solvers.md` | 259 | `V/#3d-results` | `U#a-panel` |
-| `docs/results/2026-12-lobule-3d-solvers.md` | 262 | `V/results/2026-12-lobule-3d-viewer/` | `kept: a result of the viewer (open point 3)` |
-| `docs/results/2026-12-lobule-3d-viewer.md` | 3 | `V/results/2026-12-lobule-3d-viewer/` | `kept: a result of the viewer (open point 3)` |
-| `docs/results/2026-12-viewer-3d-benchmark.md` | 3 | `V/results/2026-12-viewer-3d-benchmark/` | `kept: a result of the viewer (open point 3)` |
+| `docs/results/2026-12-lobule-3d-solvers.md` | 262 | `V/results/2026-12-lobule-3d-viewer/` | `moved into voxstrata's docs/results/ (decision 3)` |
+| `docs/results/2026-12-lobule-3d-viewer.md` | 3 | `V/results/2026-12-lobule-3d-viewer/` | `moved into voxstrata's docs/results/ (decision 3)` |
+| `docs/results/2026-12-viewer-3d-benchmark.md` | 3 | `V/results/2026-12-viewer-3d-benchmark/` | `moved into voxstrata's docs/results/ (decision 3)` |
 | `docs/results/hcc-tree.md` | 32 | `V/showcase/hcc-demo/` | `S/?scene=hcc` |
 | `docs/results/index.md` | 9 | `V/` | `S/` |
 | `docs/results/index.md` | 27 | `V/` | `S/` |
 | `docs/results/index.md` | 27 | `V/showcase/lobule-demo/` | `S/?scene=lobule2d` |
-| `docs/results/index.md` | 29 | `V/results/2026-12-viewer-3d-benchmark/` | `kept: a result of the viewer (open point 3)` |
-| `docs/results/index.md` | 29 | `V/results/2026-12-lobule-3d-viewer/` | `kept: a result of the viewer (open point 3)` |
-| `docs/results/index.md` | 118 | `V/results/2026-12-viewer-3d-benchmark/` | `kept: a result of the viewer (open point 3)` |
-| `docs/results/index.md` | 124 | `V/results/2026-12-lobule-3d-viewer/` | `kept: a result of the viewer (open point 3)` |
+| `docs/results/index.md` | 29 | `V/results/2026-12-viewer-3d-benchmark/` | `moved into voxstrata's docs/results/ (decision 3)` |
+| `docs/results/index.md` | 29 | `V/results/2026-12-lobule-3d-viewer/` | `moved into voxstrata's docs/results/ (decision 3)` |
+| `docs/results/index.md` | 118 | `V/results/2026-12-viewer-3d-benchmark/` | `moved into voxstrata's docs/results/ (decision 3)` |
+| `docs/results/index.md` | 124 | `V/results/2026-12-lobule-3d-viewer/` | `moved into voxstrata's docs/results/ (decision 3)` |
 | `docs/serve.md` | 7 | `V/` | `S/` |
 | `docs/serve.md` | 15 | `V/showcase/app/?store=http://127.0.0.1:8787/#token=3f9c` | `S/?server=http://127.0.0.1:8787/#token=...` |
 | `docs/serve.md` | 58 | `V/showcase/app/?store=http://127.0.0.1:8787/#token=3f9c` | `S/?server=http://127.0.0.1:8787/#token=...` |
@@ -143,11 +165,11 @@ the picture of `docs/index.md`, which links to the voxel example. The two embeds
 | `docs/usage.md` | 888 | `V/showcase/hcc-demo/` | `S/?scene=hcc` |
 | `docs/usage.md` | 902 | `V/showcase/lobule-demo/` | `S/?scene=lobule2d` |
 | `docs/usage.md` | 959 | `V/showcase/lobule-demo/#on-all-cores` | `U#a-run-in-the-browser` |
-| `docs/viewer/app3d/index.md` | 3 | `V/showcase/app3d/` | `S/?store=<3D example>&p1.view=3d` |
-| `docs/viewer/app/index.md` | 3 | `V/showcase/app/` | `S/?store=<2D example>` |
+| `docs/viewer/app3d/index.md` | 3 | `V/showcase/app3d/` | `S/?store=examples/lobule-3d/result.zarr&p1.view=3d` |
+| `docs/viewer/app/index.md` | 3 | `V/showcase/app/` | `S/?store=examples/lobule-2d/result.zarr` |
 | `docs/viewer.md` | 3 | `V/` | `S/` |
-| `docs/viewer/vessels/index.md` | 3 | `V/showcase/vessels/` | `S/?store=<vessel example>&p1.view=3d&p1.var=cells.SI&time=300` |
-| `docs/viewer/voxel/index.md` | 3 | `V/showcase/voxel/` | `S/?store=<voxel example>` |
+| `docs/viewer/vessels/index.md` | 3 | `V/showcase/vessels/` | `S/?store=examples/vessels-ged/result.zarr&p1.view=3d&p1.var=cells.SI&time=300` |
+| `docs/viewer/voxel/index.md` | 3 | `V/showcase/voxel/` | `S/?store=examples/voxel-bile-1000um/result.zarr` |
 | `README.md` | 41 | `https://github.com/matthiaskoenig/voxstrata-viewer` | `https://github.com/matthiaskoenig/voxstrata-studio` |
 | `README.md` | 43 | `V/` | `S/` |
 | `README.md` | 49 | `V/showcase/app/?store=http://127.0.0.1:8787/#token=3f9c` | `S/?server=http://127.0.0.1:8787/#token=...` |
@@ -238,7 +260,7 @@ viewer, to be made again with Studio.
 ## The order
 
 1. Tag and publish Studio (`v0.2.0`), its page and element up.
-2. Decide the open points; publish the example stores where the links will point.
+2. The example stores on Studio's site, where the links point (done: [The example stores](#the-example-stores)).
 3. The pull request in voxstrata, from the tables; follow every link of the built site once.
 4. A last commit in voxstrata-viewer: its README names Studio.
 5. Archive voxstrata-viewer. Its releases and its site stay readable.

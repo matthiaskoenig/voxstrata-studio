@@ -1,0 +1,61 @@
+{
+  "stores": [
+    {
+      "name": "lobule-2d",
+      "url": "https://github.com/matthiaskoenig/voxstrata/releases/download/v0.3.0-rc.1/voxstrata-showcase-0.3.0-rc.1.tar",
+      "sha256": "ac150d3164365f01398f52a3eefab6045164d866890cf6828ae854fd60483a14",
+      "member": "lobule-2d.result.zarr.tar",
+      "format": "result/4"
+    },
+    {
+      "name": "lobule-3d",
+      "url": "https://github.com/matthiaskoenig/voxstrata/releases/download/v0.3.0-rc.1/voxstrata-showcase-0.3.0-rc.1.tar",
+      "sha256": "ac150d3164365f01398f52a3eefab6045164d866890cf6828ae854fd60483a14",
+      "member": "lobule-3d.result.zarr.tar",
+      "format": "result/4"
+    },
+    {
+      "name": "vessels-ged",
+      "url": "https://github.com/matthiaskoenig/voxstrata/releases/download/example-vessels-ged-624d00c/vessels-ged-624d00c.result.zarr.tar",
+      "sha256": "28d67df9a493d0a8d41aaf53be28490ebcd30ea5fafa8d5714499f2f5824d9bb",
+      "format": "result/4"
+    },
+    {
+      "name": "voxel-bile-1000um",
+      "url": "https://github.com/matthiaskoenig/voxstrata/releases/download/v0.3.0-rc.1/voxstrata-showcase-0.3.0-rc.1.tar",
+      "sha256": "ac150d3164365f01398f52a3eefab6045164d866890cf6828ae854fd60483a14",
+      "member": "voxel-bile-1000um.result.zarr.tar",
+      "format": "result/5"
+    },
+    {
+      "name": "cube-quad-10",
+      "url": "https://github.com/matthiaskoenig/voxstrata/releases/download/example-cube-trees-8db7f98/cube-quad-10-8db7f98.geometry.zarr.tar",
+      "sha256": "84cd76564c2900c3218f804f2de5222bc62cdf6bfc92ea0f7cd30a2ffeedd965",
+      "format": "geometry/1"
+    },
+    {
+      "name": "cube-quad-100",
+      "url": "https://github.com/matthiaskoenig/voxstrata/releases/download/example-cube-trees-8db7f98/cube-quad-100-8db7f98.geometry.zarr.tar",
+      "sha256": "055afe3b7057c705721a9fed3f19e60f2ccfcd5f7c094d60ce29a7eb30f5b97c",
+      "format": "geometry/1"
+    },
+    {
+      "name": "cube-quad-1000",
+      "url": "https://github.com/matthiaskoenig/voxstrata/releases/download/example-cube-trees-8db7f98/cube-quad-1000-8db7f98.geometry.zarr.tar",
+      "sha256": "0d431cd7bc085908ec0cfcc788b1a5500530c50cc8d38d4a355c1c8a6caa819c",
+      "format": "geometry/1"
+    },
+    {
+      "name": "cube-quad-10000",
+      "url": "https://github.com/matthiaskoenig/voxstrata/releases/download/example-cube-trees-8db7f98/cube-quad-10000-8db7f98.geometry.zarr.tar",
+      "sha256": "83dbf936d7445aa9dd4847a75a93a4855722814592e17637b26a8ab3c4a5f040",
+      "format": "geometry/1"
+    },
+    {
+      "name": "cube-quad-100000",
+      "url": "https://github.com/matthiaskoenig/voxstrata/releases/download/example-cube-trees-8db7f98/cube-quad-100000-8db7f98.geometry.zarr.tar",
+      "sha256": "2c69218f6f05c4a855b60572cf863b9cdcb196e300783ffb285b710b9012582c",
+      "format": "geometry/1"
+    }
+  ]
+}
