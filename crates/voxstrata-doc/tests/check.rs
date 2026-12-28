@@ -663,7 +663,7 @@ fn rows() -> Vec<Row> {
         // the study against its scene: maps and cells
         (mapped, vec![("study/fields/0/diffusion/map", json!("z"))], "unknown map 'z'", "study/fields/0/diffusion/map"),
         (mapped, vec![("study/perfusion/direction/map", json!("z"))], "unknown map 'z'", "study/perfusion/direction/map"),
-        (channel, vec![("study/cells/parameters", json!([{"id": "k", "value": table()}]))], "unknown map 'zonation'", "study/cells/parameters/0/value/map"),
+        (channel, vec![("study/cells/parameters", json!([{"id": "k", "value": {"map": "missing", "points": [[0, 1], [1, 2]]}}]))], "unknown map 'missing'", "study/cells/parameters/0/value/map"),
         (channel, vec![("study/cells/species/1/field", json!("X"))], "unknown field 'X'", "study/cells/species/1/field"),
         (channel, vec![("study/cells/split_step", json!(0))], "split_step must be > 0", "study/cells/split_step"),
         (channel, vec![("study/time/dt", json!(2))], "must be <= cells.split_step", "study/time/dt"),
@@ -712,7 +712,7 @@ fn rows() -> Vec<Row> {
         (lobule_voxels, vec![("study/fields/0/boundaries/0", json!({"tag": "portal_wall", "flux": 1}))], "no dirichlet on", "study/fields/0/boundaries/0"),
         (lobule_voxels, vec![("study/voxel/inflow", inflow("central_wall", "tracer", json!([[0, 1]])))], "voxel.inflow[0]: tag", "study/voxel/inflow/0/tag"),
         (lobule_voxels, vec![("study/fields/0/diffusion", table())], "takes a constant, not a table", "study/fields/0/diffusion"),
-        (lobule_voxels, vec![("scene/maps", json!([{"id": "m", "path": "m", "units": "1", "um_per_px": 1, "origin_um": [0, 0]}])), ("study/cells", cells(json!({"parameters": [{"id": "k", "value": {"map": "m", "points": [[0, 1], [1, 2]]}}]}))), ("study/cells/species", json!([{"field": "tracer", "species": "S_ext"}]))], "over the lobules' zonation", "study/cells/parameters/0"),
+        (lobule_voxels, vec![("scene/maps", json!([{"id": "m", "path": "m", "units": "1", "um_per_px": 1, "origin_um": [0, 0]}])), ("study/cells", cells(json!({"parameters": [{"id": "k", "value": {"map": "m", "points": [[0, 1], [1, 2]]}}]}))), ("study/cells/species", json!([{"field": "tracer", "species": "S_ext"}]))], "zonation map 'zonation'", "study/cells/parameters/0"),
         (fem, vec![("study/voxel", json!({}))], "name no voxel grid", "study/voxel"),
         // on vessels
         (trees, vec![("study/voxel/voxel_um", json!(1))], "sets its voxel edge", "study/voxel/voxel_um"),

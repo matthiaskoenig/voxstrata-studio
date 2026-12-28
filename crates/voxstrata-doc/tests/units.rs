@@ -165,6 +165,7 @@ fn the_units_are_those_of_the_contracts() {
     assert_eq!(study("/perfusion/viscosity"), Some("Pa*s"));
     assert_eq!(study("/perfusion/direction/g0"), Some("1/um"));
     assert_eq!(study("/time/outputs/*"), Some("s"));
+    assert_eq!(unit(Part::Scene, "/mesh/axial/layers"), Some(""));
     assert_eq!(unit(Part::Scene, "/mesh/jitter"), Some(""));
     // a place of a file is found as its pattern is
     assert_eq!(study("/fields/3/diffusion"), Some("um^2/s"));

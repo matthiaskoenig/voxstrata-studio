@@ -104,6 +104,7 @@ const SCENE: &[(&str, &str)] = &[
     ("/maps/*/origin_um/*", "um"),
     ("/maps/*/um_per_px", "um/px"),
     ("/mesh/axial/height_um", "um"),
+    ("/mesh/axial/layers", ""),
     ("/mesh/axial/spacing_um", "um"),
     ("/mesh/bead_um", "um"),
     ("/mesh/bounds_um/*/*", "um"),
