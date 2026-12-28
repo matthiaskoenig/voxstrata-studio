@@ -43,6 +43,26 @@ start window begins one, and "Take in an archive" unpacks one of the model edito
 "Model editor" starts the composition editor of voxstrata-models and opens it in your browser.
 [docs/builder.md](docs/builder.md) is the guide to all of it.
 
+## The movie of a run
+
+A run with `voxel.movie` writes some of its fields a second time for playback (the group `movie`
+of its result/5 store): at movie times of their own, dense where the run changes fast, from a
+coarse level on, as integers of 8 or 16 bits. Studio shows such a store at its output times and
+its movie times together, on one timeline:
+
+- at an output time every image shows its float values, at every level, as written;
+- at a movie time between two, a field of the movie shows the movie's values from the movie's
+  finest level on (to half a step of its integers what the run computed: 0.2 % of the field's
+  range at that time with 8 bits), and an image the movie does not hold, like the vessels' lumen,
+  stays at the output time before;
+- playback keeps the time the run simulates: the speed is the movie's shortest steps per second,
+  and a longer step between two movie times takes as much longer, so the run does not seem to
+  speed up where its movie is sparse;
+- a run still writing is followed by its movie times as by its output times.
+
+The float images of a run with `voxel.image_bits` (their bytes shuffled before zstd, the codec
+`numcodecs.shuffle`) are read as any other.
+
 ## Headless
 
 `voxstrata-batch render doc.json -o out.png` and `voxstrata-batch movie doc.json -o out.mp4` draw

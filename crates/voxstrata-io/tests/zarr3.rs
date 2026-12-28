@@ -34,6 +34,18 @@ fn codecs(sharded: bool, zstd: bool, index_at_end: bool, big: bool) -> Value {
     }}])
 }
 
+/// `codecs` with the bytes of its elements, of `element` bytes each, shuffled after `bytes`
+/// (the codec `numcodecs.shuffle`), in the chunks of a shard where it is sharded.
+fn shuffled(mut codecs: Value, element: u64) -> Value {
+    let shuffle = json!({"name": "numcodecs.shuffle", "configuration": {"elementsize": element}});
+    let chain = match codecs[0]["configuration"].get_mut("codecs") {
+        Some(inner) => inner,
+        None => &mut codecs,
+    };
+    chain.as_array_mut().unwrap().insert(1, shuffle);
+    codecs
+}
+
 /// Write an array with zarrs: every time but the last, and nothing at z >= 9 (unwritten chunks).
 fn write(dir: &Path, path: &str, codecs: Value, v2_keys: bool) {
     let meta = json!({
@@ -110,6 +122,27 @@ fn every_layout_reads_as_zarrs_reads_it() {
         ("/sharded-raw", codecs(true, false, true, true), false),
         ("/plain-zstd", codecs(false, true, true, false), false),
         ("/plain-v2", codecs(false, false, true, true), true),
+        // (voxstrata's rounded images, and its movie of 16 bits)
+        (
+            "/sharded-shuffle",
+            shuffled(codecs(true, true, true, false), 4),
+            false,
+        ),
+        (
+            "/sharded-shuffle-2",
+            shuffled(codecs(true, true, true, false), 2),
+            false,
+        ),
+        (
+            "/plain-shuffle",
+            shuffled(codecs(false, true, true, true), 4),
+            false,
+        ),
+        (
+            "/plain-shuffle-raw",
+            shuffled(codecs(false, false, true, false), 4),
+            false,
+        ),
     ];
     for (path, codecs, v2) in layouts {
         write(dir.path(), path, codecs, v2);
@@ -133,6 +166,30 @@ fn every_layout_reads_as_zarrs_reads_it() {
         assert!(
             at(2, 4, 20, 30).is_nan() && at(0, 10, 0, 0).is_nan(),
             "{path}"
+        );
+    }
+}
+
+#[test]
+fn a_shuffle_of_no_bytes_is_refused_in_words() {
+    for (size, said) in [(json!(0), "0"), (json!("four"), "\"four\"")] {
+        let mut codecs = shuffled(codecs(false, true, true, false), 4);
+        codecs[1]["configuration"]["elementsize"] = size;
+        let meta = json!({
+            "zarr_format": 3,
+            "node_type": "array",
+            "shape": SHAPE,
+            "data_type": "float32",
+            "chunk_grid": {"name": "regular", "configuration": {"chunk_shape": [1, 8, 16, 16]}},
+            "fill_value": "NaN",
+            "codecs": codecs,
+        });
+        let error = Array::from_metadata("a", &meta).unwrap_err().to_string();
+        assert!(
+            error.contains(&format!(
+                "the codec numcodecs.shuffle of elements of {said} bytes is not read"
+            )),
+            "{error}"
         );
     }
 }

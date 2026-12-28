@@ -2,7 +2,6 @@
 //! one needs to know about it.
 
 use std::sync::Arc;
-use std::sync::atomic::{AtomicU32, Ordering};
 
 use contracts::{ImageKind, VoxelResultMeta};
 use glam::Vec3;
@@ -10,8 +9,11 @@ use serde_json::Value;
 use voxstrata_data::{DataError, ImageInfo};
 use voxstrata_render::volume::VolumeGrid;
 
-/// What a reader of one image needs: where it is, the grid and times of the store, and how many
-/// of the times are written (shared with the store, which raises it as the store grows).
+use super::movie::{Axis, MovieOf};
+
+/// What a reader of one image needs: where it is, the grid and the time axis of the store (shared
+/// with the store, which raises the times written as the store grows), and the image's part of
+/// the movie where the store has one of it.
 #[derive(Clone, Debug)]
 pub(crate) struct ImageSpec {
     /// The image's name.
@@ -26,42 +28,57 @@ pub(crate) struct ImageSpec {
     pub origin: Vec3,
     /// The edge of a voxel in um.
     pub voxel_size: f32,
-    /// The output times of the store in s.
-    pub time_values: Vec<f64>,
+    /// The times the store is shown at, and how many are written.
+    pub axis: Arc<Axis>,
     /// The units of the values.
     pub units: String,
     /// The paths of the levels the image's multiscales list, finest first.
     pub levels: Option<Vec<String>>,
-    /// The leading output times written.
-    pub written: Arc<AtomicU32>,
-    /// What its levels hold at each time (shared with the store, which reads it again as it
-    /// grows).
+    /// What its levels hold at each output time (shared with the store, which reads it again as
+    /// it grows).
     pub held: Arc<std::sync::RwLock<super::held::Held>>,
+    /// The image in the movie, where the store has a movie of it.
+    pub movie: Option<MovieOf>,
+}
+
+/// Where the values of a level of an image at a time are read.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub(crate) enum Frame {
+    /// In the image, which is fixed over the run.
+    Fixed,
+    /// In the image at this output time.
+    Output(u32),
+    /// In the movie at this movie time, where the values of the level span `range` (none: it
+    /// has no value there).
+    Movie {
+        /// The movie time.
+        time: u32,
+        /// The range of the level at it.
+        range: Option<[f32; 2]>,
+    },
 }
 
 impl ImageSpec {
-    /// The output times of the image: one for an image fixed over the run.
+    /// The times of the image: those of the store's axis, one for an image fixed over the run.
     pub fn times(&self) -> u32 {
-        if self.timed {
-            self.time_values.len() as u32
-        } else {
-            1
-        }
+        if self.timed { self.axis.len() } else { 1 }
     }
 
     /// The leading times written.
     pub fn written(&self) -> u32 {
-        if self.timed {
-            self.written.load(Ordering::Acquire).min(self.times())
-        } else {
-            1
-        }
+        if self.timed { self.axis.written() } else { 1 }
+    }
+
+    /// The output times of the image, which its levels record a range of each: one for an image
+    /// fixed over the run.
+    pub fn outputs(&self) -> u32 {
+        if self.timed { self.axis.outputs() } else { 1 }
     }
 
     /// The times in s (0 for an image fixed over the run).
     pub fn time_values(&self) -> Vec<f64> {
         if self.timed {
-            self.time_values.clone()
+            self.axis.times().to_vec()
         } else {
             vec![0.0]
         }
@@ -77,32 +94,86 @@ impl ImageSpec {
         VolumeGrid::new(self.dims, levels as u32, self.voxel_size, self.origin)
     }
 
-    /// The finest level holding time index `time`.
-    pub fn finest_level(&self, time: u32) -> u8 {
-        self.held.read().expect("the image's levels").finest(time)
+    /// What a timed image shows at time index `time`: the output time it reads its own values
+    /// at (the time itself, or the last one before it for an image the movie does not hold),
+    /// and its movie time where the movie holds the image there.
+    fn shown(&self, time: u32) -> (Option<u32>, Option<(u32, &MovieOf)>) {
+        let Some(mark) = self.axis.mark(time) else {
+            return (None, None);
+        };
+        let movie = mark.movie.zip(self.movie.as_ref());
+        let output = mark.output.filter(|_| mark.exact || movie.is_none());
+        (output, movie)
     }
 
-    /// The extent of the values at time index `time`, as the store records it.
+    /// The finest level holding time index `time`.
+    pub fn finest_level(&self, time: u32) -> u8 {
+        let held = self.held.read().expect("the image's levels");
+        if !self.timed {
+            return held.finest(time);
+        }
+        let (output, movie) = self.shown(time);
+        let own = output.map(|t| held.finest(t));
+        let film = movie.map(|(_, film)| film.level);
+        match (own, film) {
+            (Some(a), Some(b)) => a.min(b),
+            (a, b) => a.or(b).unwrap_or(0),
+        }
+    }
+
+    /// The extent of the values at time index `time`, as the store records it: that of the
+    /// finest level holding the time.
     pub fn extent_at(&self, time: u32) -> Option<[f32; 2]> {
-        self.held.read().expect("the image's levels").extent(time)
+        let held = self.held.read().expect("the image's levels");
+        if !self.timed {
+            return held.extent(time);
+        }
+        match self.shown(time) {
+            (Some(t), Some((m, film))) if film.level < held.finest(t) => film.extent(m),
+            (Some(t), _) => held.extent(t),
+            (None, Some((m, film))) => film.extent(m),
+            (None, None) => None,
+        }
     }
 
     /// The extent of the values over the times written, as the store records it.
     pub fn extent_written(&self) -> Option<[f32; 2]> {
-        self.held
-            .read()
-            .expect("the image's levels")
-            .extent_until(self.written())
+        if self.movie.is_none() {
+            let outputs = if self.timed {
+                self.axis.outputs_written()
+            } else {
+                1
+            };
+            let held = self.held.read().expect("the image's levels");
+            return held.extent_until(outputs);
+        }
+        (0..self.written())
+            .filter_map(|t| self.extent_at(t))
+            .reduce(|a, b| [a[0].min(b[0]), a[1].max(b[1])])
     }
 
-    /// An error where level `level` of time index `time` is not written: the time is not, or
-    /// its finest levels are not (a brick of them would be all NaN, posing as data).
-    pub fn check_held(&self, time: u32, level: u8) -> Result<(), DataError> {
+    /// Where level `level` of time index `time` is read. An error where it is not written: the
+    /// time is not, or its finest levels are not (a brick of them would be all NaN, posing as
+    /// data). At an output time the image's own values are read where it holds the level, else
+    /// the movie's.
+    pub fn frame(&self, time: u32, level: u8) -> Result<Frame, DataError> {
         self.check_written(time)?;
-        if self.timed && level < self.finest_level(time) {
-            return Err(DataError::NotWritten);
+        if !self.timed {
+            return Ok(Frame::Fixed);
         }
-        Ok(())
+        let (output, movie) = self.shown(time);
+        if let Some(t) = output
+            && level >= self.held.read().expect("the image's levels").finest(t)
+        {
+            return Ok(Frame::Output(t));
+        }
+        match movie {
+            Some((time, film)) if level >= film.level => Ok(Frame::Movie {
+                time,
+                range: film.range(level, time),
+            }),
+            _ => Err(DataError::NotWritten),
+        }
     }
 
     /// An error where time index `time` is not written.
@@ -114,10 +185,14 @@ impl ImageSpec {
         }
     }
 
-    /// The times whose coarsest level gives the default colour range: the first, middle and last
-    /// written.
+    /// The output times whose coarsest level gives the default colour range: the first, middle
+    /// and last written.
     pub fn range_times(&self) -> Vec<u32> {
-        let w = self.written();
+        let w = if self.timed {
+            self.axis.outputs_written()
+        } else {
+            1
+        };
         let mut times = match w {
             0 => Vec::new(),
             w => vec![0, (w - 1) / 2, w - 1],
@@ -126,12 +201,21 @@ impl ImageSpec {
         times
     }
 
-    /// The index along the first axes of time `time`: `[t]` of a field, none of a property.
-    pub fn lead(&self, time: u32) -> Vec<u64> {
+    /// The index along the first axes of the image's arrays at `frame`: `[t]` of a field (the
+    /// output time, or the movie time in the movie's arrays), none of a property.
+    pub fn lead(frame: Frame) -> Vec<u64> {
+        match frame {
+            Frame::Fixed => Vec::new(),
+            Frame::Output(time) | Frame::Movie { time, .. } => vec![u64::from(time)],
+        }
+    }
+
+    /// Where the image's own values are read at output time `output` (of a timed image).
+    pub fn at_output(&self, output: u32) -> Frame {
         if self.timed {
-            vec![u64::from(time)]
+            Frame::Output(output)
         } else {
-            Vec::new()
+            Frame::Fixed
         }
     }
 }

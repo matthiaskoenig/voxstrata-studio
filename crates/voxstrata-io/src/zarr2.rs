@@ -530,9 +530,10 @@ pub mod blosc {
         Ok(())
     }
 
-    /// Undo blosc's byte shuffle of a block: byte `j` of element `i` was at `j * n + i` (`n`
-    /// elements); the bytes past the last whole element are as they were.
-    fn byte_unshuffle(from: &[u8], to: &mut [u8], typesize: usize) {
+    /// Undo the byte shuffle of a block (blosc's, and that of the codec `numcodecs.shuffle`):
+    /// byte `j` of element `i` was at `j * n + i` (`n` elements); the bytes past the last whole
+    /// element are as they were. `typesize` is at least 1, and `to` as long as `from`.
+    pub(crate) fn byte_unshuffle(from: &[u8], to: &mut [u8], typesize: usize) {
         let n = from.len() / typesize;
         for j in 0..typesize {
             let plane = &from[j * n..(j + 1) * n];

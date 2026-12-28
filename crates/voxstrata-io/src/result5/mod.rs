@@ -5,17 +5,26 @@
 //! A store may still be written: the root's `written` counts the leading output times done, a
 //! later time reads as [`voxstrata_data::DataError::NotWritten`], and [`ResultStore::refresh`]
 //! sees the times added since.
+//!
+//! A store may hold a movie (`movie/<name>`, [`Movie`]): some of its fields a second time at
+//! movie times of their own, coarser and as integers, for playback. Such a store is shown at its
+//! output times and its movie times together, in order: every image has these times, the movie's
+//! `written` counts the movie times done as the root's counts the output times, and a time is
+//! written once the store holds what is shown at it. At an output time an image reads its own
+//! values; at a movie time between two, a field of the movie reads the movie's (from the
+//! movie's finest level on, to half a step of its integers what the run computed), and an image
+//! the movie does not hold, like the vessels' lumen, stays at the output time before.
 
 mod field;
 mod held;
 mod images;
+mod movie;
 pub(crate) mod totals;
 mod vessels;
 #[cfg(not(target_arch = "wasm32"))]
 mod zarr;
 
 use std::collections::HashMap;
-use std::sync::atomic::{AtomicU32, Ordering};
 use std::sync::{Arc, Mutex, RwLock, Weak};
 
 use contracts::{
@@ -28,6 +37,8 @@ use voxstrata_data::{DataError, ImageInfo, TagKind};
 
 pub use field::ResultField;
 use images::ImageSpec;
+pub use movie::Movie;
+use movie::{Axis, MovieOf, Ranges};
 pub use totals::{TotalGroup, TotalSeries, Totals, total_group};
 pub use vessels::Vessels;
 #[cfg(not(target_arch = "wasm32"))]
@@ -48,13 +59,22 @@ pub(crate) const MAX_LEVELS: usize = 32;
 pub const MAX_INPUT_BYTES: u64 = 512 << 20;
 
 /// An image open whose levels' holdings the store reads again as it grows: its group, the paths
-/// of its levels, its times and what they hold (gone with the image).
+/// of its levels, its output times and what they hold (gone with the image); and the same of
+/// its part of the movie.
 #[derive(Clone)]
 struct Tracked {
     group: String,
     paths: Vec<String>,
     times: u32,
     held: Weak<RwLock<held::Held>>,
+    film: Option<Filmed>,
+}
+
+/// The part of the movie of an image open: the paths of its levels and the ranges they record.
+#[derive(Clone)]
+struct Filmed {
+    paths: Vec<String>,
+    ranges: Weak<RwLock<Ranges>>,
 }
 
 /// A result/5 store: its attributes, the descriptions of its images, its vessels; its images and
@@ -70,7 +90,10 @@ pub struct ResultStore {
     groups: HashMap<String, (String, Option<Vec<String>>)>,
     vessels: Option<Vessels>,
     has_totals: bool,
-    written: Arc<AtomicU32>,
+    /// The times the store is shown at, and how many are written.
+    axis: Arc<Axis>,
+    /// The movie, where the store holds one.
+    movie: Option<Movie>,
     /// The images open with the pure-Rust reader, whose caches forget what was missing on
     /// [`ResultStore::refresh`].
     opened: Mutex<Vec<Weak<ResultField>>>,
@@ -82,7 +105,8 @@ impl std::fmt::Debug for ResultStore {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         f.debug_struct("ResultStore")
             .field("images", &self.images)
-            .field("written", &self.written)
+            .field("written", &self.written())
+            .field("movie", &self.movie)
             .finish()
     }
 }
@@ -174,8 +198,12 @@ impl ResultStore {
         let s = store.as_ref();
         let groups_read =
             futures_util::future::join_all(named.iter().map(|n| metadata_if_any(s, &n.group)));
-        let (groups_read, totals) =
-            futures_util::future::join(groups_read, metadata_if_any(s, "totals")).await;
+        let (groups_read, totals, film) = futures_util::future::join3(
+            groups_read,
+            metadata_if_any(s, "totals"),
+            metadata_if_any(s, "movie"),
+        )
+        .await;
         let mut images = Vec::with_capacity(named.len());
         let mut groups = HashMap::new();
         for (n, group) in named.iter().zip(groups_read) {
@@ -186,8 +214,17 @@ impl ResultStore {
                 (n.group.clone(), images::level_paths(group.as_ref())),
             );
         }
-        let written = Arc::new(AtomicU32::new(written(s, &meta, &groups).await?));
-        let vessels = Vessels::open(store.clone(), Some(written.clone())).await?;
+        let written = written(s, &meta, &groups).await?;
+        let film = film?.map(|group| Movie::of_group(&group)).transpose()?;
+        let (axis, movie) = match film.flatten() {
+            Some((movie, filmed)) => (
+                Axis::with_movie(&meta.times, written, &movie.times, filmed)?,
+                Some(movie),
+            ),
+            None => (Axis::of_outputs(&meta.times, written), None),
+        };
+        let axis = Arc::new(axis);
+        let vessels = Vessels::open(store.clone(), Some(axis.clone())).await?;
         Ok(ResultStore {
             meta: RwLock::new(meta),
             provenance: RwLock::new(provenance),
@@ -195,7 +232,8 @@ impl ResultStore {
             groups,
             vessels,
             has_totals: totals?.is_some(),
-            written,
+            axis,
+            movie,
             opened: Mutex::new(Vec::new()),
             held: Mutex::new(Vec::new()),
             store,
@@ -207,9 +245,20 @@ impl ResultStore {
         self.meta.read().expect("the root attributes").clone()
     }
 
-    /// The output times there are (written or not).
+    /// The times there are (written or not): the output times, and with a movie its times too.
     pub fn times(&self) -> u32 {
-        self.meta.read().expect("the root attributes").times.len() as u32
+        self.axis.len()
+    }
+
+    /// The times in s, in order: the output times ([`ResultStore::meta`] has them alone), and
+    /// with a movie its times too.
+    pub fn time_values(&self) -> Vec<f64> {
+        self.axis.times().to_vec()
+    }
+
+    /// The movie (`None`: the store holds none).
+    pub fn movie(&self) -> Option<&Movie> {
+        self.movie.as_ref()
     }
 
     /// When the store last raised the output times written (the root attributes last written),
@@ -281,9 +330,9 @@ impl ResultStore {
         &self.images
     }
 
-    /// The leading output times written.
+    /// The leading times written (of [`ResultStore::times`]).
     pub fn written(&self) -> u32 {
-        self.written.load(Ordering::Acquire)
+        self.axis.written()
     }
 
     /// What a reader of image `name` needs, and what the image is.
@@ -303,11 +352,20 @@ impl ResultStore {
             dims: g.dims.map(|d| d as u32),
             origin: Vec3::from(g.min_um.map(|v| v as f32)),
             voxel_size: g.voxel_um as f32,
-            time_values: meta.times.clone(),
+            axis: self.axis.clone(),
             units: info.units.clone(),
             levels: levels.clone(),
-            written: self.written.clone(),
             held: Arc::new(RwLock::new(held::Held::default())),
+            movie: self
+                .movie
+                .as_ref()
+                .filter(|m| info.kind == ImageKind::Field && m.images.iter().any(|i| i == name))
+                .map(|m| MovieOf {
+                    group: format!("movie/{name}"),
+                    level: m.level,
+                    bits: m.bits,
+                    ranges: Arc::new(RwLock::new(Ranges::new())),
+                }),
         };
         Ok((spec, info.kind))
     }
@@ -349,8 +407,12 @@ impl ResultStore {
         held.push(Tracked {
             group: spec.group.clone(),
             paths,
-            times: spec.times(),
+            times: spec.outputs(),
             held: Arc::downgrade(&spec.held),
+            film: spec.movie.as_ref().map(|m| Filmed {
+                paths: (u32::from(m.level)..levels).map(|l| m.path(l)).collect(),
+                ranges: Arc::downgrade(&m.ranges),
+            }),
         });
     }
 
@@ -372,8 +434,8 @@ impl ResultStore {
         totals::read(self.store.as_ref()).await
     }
 
-    /// Read the root attributes again: the output times written since (true when there are
-    /// more), seen by the images already open too, whose caches forget what was missing. A store
+    /// Read the root attributes again, and the movie's: the times written since (true when
+    /// there are more), seen by the images already open too, whose caches forget what was missing. A store
     /// made again since is no longer this one ([`DataError::MadeAgain`]): open it anew.
     pub async fn refresh(&self) -> Result<bool, IoError> {
         let (meta, provenance) = read_meta(self.store.as_ref()).await?;
@@ -389,10 +451,43 @@ impl ResultStore {
             }
         }
         let written = written(self.store.as_ref(), &meta, &self.groups).await?;
-        if written < self.written() {
+        // the movie times written since: of the same movie
+        let filmed = match &self.movie {
+            Some(movie) => {
+                let group = metadata(self.store.as_ref(), "movie").await?;
+                match Movie::of_group(&group)? {
+                    Some((now, filmed)) if now == *movie => filmed,
+                    _ => return Err(DataError::MadeAgain.into()),
+                }
+            }
+            None => 0,
+        };
+        if written < self.axis.outputs_written() || filmed < self.axis.movie_written() {
             return Err(DataError::MadeAgain.into());
         }
-        let before = self.written.swap(written, Ordering::AcqRel);
+        // what the levels hold at the times written since, known before the times count as
+        // written: a movie's values are made of its levels' ranges
+        let tracked: Vec<_> = self.held.lock().expect("the images' levels").clone();
+        for t in tracked {
+            let Some(held) = t.held.upgrade() else {
+                continue;
+            };
+            let mut levels = Vec::with_capacity(t.paths.len());
+            for path in &t.paths {
+                levels.push(metadata(self.store.as_ref(), &format!("{}/{path}", t.group)).await?);
+            }
+            *held.write().expect("the image's levels") = held::Held::from_levels(&levels, t.times);
+            let Some((film, ranges)) = t.film.as_ref().and_then(|f| Some((f, f.ranges.upgrade()?)))
+            else {
+                continue;
+            };
+            let mut levels = Vec::with_capacity(film.paths.len());
+            for path in &film.paths {
+                levels.push(metadata(self.store.as_ref(), path).await?);
+            }
+            *ranges.write().expect("the movie's ranges") = movie::ranges_of(&levels);
+        }
+        let before = self.axis.set_written(written, filmed);
         *self.meta.write().expect("the root attributes") = meta;
         *self.provenance.write().expect("the record") = provenance;
         for field in self
@@ -404,18 +499,6 @@ impl ResultStore {
         {
             field.forget_missing();
         }
-        // what the levels hold at the times written since
-        let tracked: Vec<_> = self.held.lock().expect("the images' levels").clone();
-        for t in tracked {
-            let Some(held) = t.held.upgrade() else {
-                continue;
-            };
-            let mut levels = Vec::with_capacity(t.paths.len());
-            for path in &t.paths {
-                levels.push(metadata(self.store.as_ref(), &format!("{}/{path}", t.group)).await?);
-            }
-            *held.write().expect("the image's levels") = held::Held::from_levels(&levels, t.times);
-        }
-        Ok(written > before)
+        Ok(self.axis.written() > before)
     }
 }

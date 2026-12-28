@@ -1075,6 +1075,12 @@ impl Studio {
         self.grid = crate::mesh::grid_of(&self.dataset);
         self.times = self.dataset.times();
         self.time = self.time.min(self.times.len().saturating_sub(1));
+        // a store with a movie plays in the time it simulates
+        let movie = self.dataset.store.as_ref().and_then(|s| s.movie());
+        match movie.and_then(|m| Some((m.step()?, *m.times.first()?, *m.times.last()?))) {
+            Some((step, from, until)) => self.playback.keep_time(&self.times, step, from, until),
+            None => self.playback.keep_steps(),
+        }
         let field = self.dataset.field.clone();
         if self.doc.panels.is_empty() {
             self.doc.panels.push(DocPanel {
@@ -1958,6 +1964,13 @@ impl Studio {
             }
         }
         out
+    }
+
+    /// The shortest step of the movie of the store shown, in the unit of its times (none: it has
+    /// no movie, or the field shown has no times).
+    fn movie_step(&self) -> Option<f64> {
+        let movie = self.dataset.store.as_ref()?.movie()?;
+        (self.times.len() > 1).then(|| movie.step()).flatten()
     }
 
     /// Play or pause at `now` (s): at the end with looping off, play shows the first time.

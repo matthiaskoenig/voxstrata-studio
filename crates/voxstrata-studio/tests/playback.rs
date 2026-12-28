@@ -78,6 +78,103 @@ fn a_store_too_slow_for_the_speed_says_so() {
     assert_eq!(q.note(), None);
 }
 
+/// The times of a store with a movie from 0 to 40 s, of steps of 5, 10 and 20 s, and two
+/// output times after it.
+const FILMED: [f64; 7] = [0.0, 5.0, 10.0, 20.0, 40.0, 100.0, 160.0];
+
+/// When each step of `p` is taken over `seconds` of frames 10 ms apart, every time arriving at
+/// once: (the time shown, when in s).
+fn steps(p: &mut Playback, seconds: f64) -> Vec<(u32, f64)> {
+    let mut taken = Vec::new();
+    for frame in 1..=(seconds * 100.0).round() as u32 {
+        let now = f64::from(frame) / 100.0;
+        match p.tick(now, |_| true) {
+            Step::Advance(t) => taken.push((t, now)),
+            Step::TooSlow => panic!("too slow at {now}"),
+            Step::Hold => {}
+        }
+        assert_eq!(p.note(), None, "at {now}");
+    }
+    taken
+}
+
+#[test]
+fn a_movie_plays_in_the_time_it_simulates() {
+    let mut p = Playback::new(FILMED.len() as u32);
+    p.keep_time(&FILMED, 5.0, 0.0, 40.0);
+    p.toggle(0.0);
+    // at 2/s a step of 5 s takes 0.5 s, one of 10 s a second and one of 20 s two; the output
+    // times after the movie, and the way back to the first time, take a beat each
+    assert_eq!(
+        steps(&mut p, 6.0),
+        [
+            (1, 0.5),
+            (2, 1.0),
+            (3, 2.0),
+            (4, 4.0),
+            (5, 4.5),
+            (6, 5.0),
+            (0, 5.5),
+            (1, 6.0)
+        ]
+    );
+    // a new speed keeps the proportions: a time chosen starts the beat of its own step
+    p.speed = 10.0;
+    p.show(2, 6.0);
+    let taken: Vec<(u32, f64)> = steps(&mut p, 7.0)
+        .into_iter()
+        .filter(|&(_, at)| at > 6.0)
+        .map(|(t, at)| (t, ((at - 6.0) * 100.0).round() / 100.0))
+        .collect();
+    assert_eq!(taken[..4], [(3, 0.2), (4, 0.6), (5, 0.7), (6, 0.8)]);
+    // a store without a movie steps on the beat again
+    let mut q = Playback::new(FILMED.len() as u32);
+    q.keep_time(&FILMED, 5.0, 0.0, 40.0);
+    q.keep_steps();
+    q.toggle(0.0);
+    let on_the_beat: Vec<f64> = steps(&mut q, 2.0).into_iter().map(|(_, at)| at).collect();
+    assert_eq!(on_the_beat, [0.5, 1.0, 1.5, 2.0]);
+}
+
+#[test]
+fn a_movie_too_slow_for_the_speed_says_so_by_its_beats() {
+    let mut p = Playback::new(FILMED.len() as u32);
+    p.keep_time(&FILMED, 5.0, 0.0, 40.0);
+    p.speed = 5.0;
+    p.toggle(0.0);
+    // a long step of the movie is no wait for the store: nothing is said through it
+    p.show(3, 0.0);
+    for frame in 1..80 {
+        assert_ne!(p.tick(f64::from(frame) / 100.0, |_| true), Step::TooSlow);
+        assert_eq!(p.note(), None);
+    }
+    // each time arrives twice as long after the last step as its step takes: 2.5/s for 5/s
+    let mut p = Playback::new(FILMED.len() as u32);
+    p.keep_time(&FILMED, 5.0, 0.0, 40.0);
+    p.speed = 5.0;
+    p.toggle(0.0);
+    let takes = |t: u32| [0.2, 0.2, 0.4, 0.8, 0.2, 0.2, 0.2][t as usize];
+    let (mut last, mut said) = (0.0, Vec::new());
+    for frame in 1..=1200 {
+        let now = f64::from(frame) / 100.0;
+        let arrived = now - last >= 2.0 * takes(p.time) - 1e-9;
+        match p.tick(now, |_| arrived) {
+            Step::Advance(_) => last = now,
+            Step::TooSlow => said.push(p.note().expect("a note")),
+            Step::Hold => {}
+        }
+    }
+    assert!(
+        said.iter()
+            .any(|n| n == "The store cannot keep 5/s: waiting for the next time."),
+        "{said:?}"
+    );
+    assert_eq!(
+        p.note().as_deref(),
+        Some("The store cannot keep 5/s: playing at 2.5/s.")
+    );
+}
+
 #[test]
 fn with_loop_off_play_at_the_end_shows_the_first_time() {
     let mut p = Playback::new(3);
@@ -346,6 +443,50 @@ fn playback_runs_through_times_without_level_0() {
     let (loaded, coarse) = h.state().loaded_times();
     assert!(
         loaded.contains(&1) || loaded.contains(&3),
+        "{loaded:?} {coarse:?}"
+    );
+    assert!(coarse.is_empty(), "{loaded:?} {coarse:?}");
+}
+
+#[test]
+fn playback_runs_through_the_times_of_a_movie() {
+    // a store with a movie is shown at its output and its movie times together: each plays, an
+    // output time from its float values and a movie time between two from the movie's level
+    use voxstrata_io::testing::Result5Builder;
+    let dir = tempfile::tempdir().expect("a directory");
+    Result5Builder::new([80, 80, 80], 5.0, &[0.0, 20.0, 40.0])
+        .field("glucose", "mM", |t, z, y, x| (20 * t + x + y + z) as f32)
+        .shuffled()
+        .movie(&[0.0, 5.0, 10.0, 20.0, 30.0, 40.0], 1, 8)
+        .movie_image("glucose", |m, z, y, x| (5 * m + x + y + z) as f32)
+        .write(dir.path());
+    let dataset = Dataset::open(dir.path(), Some("glucose")).expect("the store");
+    assert_eq!(dataset.times(), [0.0, 5.0, 10.0, 20.0, 30.0, 40.0]);
+    let mut h = Harness::builder()
+        .with_size([1024.0, 700.0])
+        .with_max_steps(64)
+        .wgpu_setup(voxstrata_studio::test_adapter::wgpu_setup())
+        .build_eframe(|cc| StudioApp::new(cc, dataset).expect("the window"));
+    let start = std::time::Instant::now();
+    while start.elapsed() < Duration::from_secs(60) && !h.state().settled() {
+        h.step();
+        std::thread::sleep(Duration::from_millis(10));
+    }
+    assert!(h.state().settled(), "{}", h.state().unsettled());
+    h.key_press(egui::Key::Space);
+    let mut seen = std::collections::BTreeSet::new();
+    let start = std::time::Instant::now();
+    while start.elapsed() < Duration::from_secs(60) && seen.len() < 6 {
+        h.step();
+        seen.insert(h.state().time());
+        std::thread::sleep(Duration::from_millis(10));
+    }
+    assert_eq!(seen.len(), 6, "the times played: {seen:?}");
+    assert_eq!(h.state().messages_shown(), 0, "no brick failed");
+    // a movie time loaded from the movie's level is marked loaded, not coarse
+    let (loaded, coarse) = h.state().loaded_times();
+    assert!(
+        loaded.contains(&1) || loaded.contains(&4),
         "{loaded:?} {coarse:?}"
     );
     assert!(coarse.is_empty(), "{loaded:?} {coarse:?}");

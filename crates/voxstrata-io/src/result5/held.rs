@@ -17,7 +17,7 @@ pub(crate) struct Held {
 
 /// The ranges a level's metadata records: `Some` per time it names (`None` where null), or none
 /// without the attribute. An image fixed over the run records one range.
-fn ranges(level: &Value) -> Option<Vec<Option<[f32; 2]>>> {
+pub(crate) fn ranges(level: &Value) -> Option<Vec<Option<[f32; 2]>>> {
     let range = level["attributes"].get("range")?;
     let pair = |v: &Value| -> Option<[f32; 2]> {
         let a = v.as_array()?;

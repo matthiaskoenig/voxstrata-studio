@@ -351,6 +351,17 @@ impl Studio {
         let (per, unit) =
             voxstrata_ui::widgets::readable_unit(&self.times, &self.dataset.time_unit());
         let shown: Vec<f64> = self.times.iter().map(|t| t / per).collect();
+        // a movie plays in the time it simulates: what a second of it shows
+        let pace = self.movie_step().map(|step| {
+            let unit = self.dataset.time_unit();
+            let per_second = step * f64::from(self.doc.shared.speed);
+            format!(
+                "{} {unit} of the run each second between the movie's times (its shortest step \
+                 is {} {unit})",
+                format_value(per_second as f32),
+                format_value(step as f32)
+            )
+        });
         let (_, action, [play, rail]) = Timeline {
             times: &shown,
             current: &mut self.time,
@@ -360,6 +371,7 @@ impl Studio {
             resident: &resident,
             coarse: &coarse,
             unit: &unit,
+            pace: pace.as_deref(),
         }
         .show_with_rail(ui);
         self.marks = Marks {

@@ -7,7 +7,7 @@ use voxstrata_data::volume::{BrickSource, assemble_brick, brick_region};
 use voxstrata_data::{BoxFuture, DataError};
 use voxstrata_render::volume::{BrickKey, VolumeGrid};
 
-use super::images::{ImageSpec, or_unit, widen};
+use super::images::{Frame, ImageSpec, or_unit, widen};
 use crate::zarr3::{Array, Store, metadata};
 
 /// One image of a result store, every level open.
@@ -16,6 +16,9 @@ pub struct ResultField {
     grid: VolumeGrid,
     range: [f32; 2],
     levels: Vec<Array>,
+    /// The levels of the image in the movie, from the movie's finest level on (none: the store
+    /// has no movie of it).
+    film: Vec<Array>,
     store: Arc<dyn Store>,
 }
 
@@ -64,18 +67,29 @@ impl ResultField {
             }
         }
         *spec.held.write().expect("the image's levels") =
-            super::held::Held::from_levels(&metas, spec.times());
+            super::held::Held::from_levels(&metas, spec.outputs());
+        let mut film = Vec::new();
+        if let Some(movie) = &spec.movie {
+            let mut metas = Vec::new();
+            for level in u32::from(movie.level)..levels.len() as u32 {
+                let path = movie.path(level);
+                let meta = metadata(store.as_ref(), &path).await?;
+                film.push(Array::from_metadata(&path, &meta)?);
+                metas.push(meta);
+            }
+            *movie.ranges.write().expect("the movie's ranges") = super::movie::ranges_of(&metas);
+        }
         let Some(coarsest) = levels.last() else {
             return Err(DataError::Metadata(format!(
                 "the store has no image {}",
                 spec.name
             )));
         };
-        // the range of the coarsest level at the first, middle and last time written
+        // the range of the coarsest level at the first, middle and last output time written
         let shape = coarsest.shape().to_vec();
         let mut range = [f32::INFINITY, f32::NEG_INFINITY];
         for t in spec.range_times() {
-            let mut lo = spec.lead(t);
+            let mut lo = ImageSpec::lead(spec.at_output(t));
             let mut hi: Vec<u64> = lo.iter().map(|t| t + 1).collect();
             let space = shape.len() - 3;
             lo.extend([0, 0, 0]);
@@ -90,37 +104,40 @@ impl ResultField {
             range: or_unit(range),
             spec,
             levels,
+            film,
             store,
         })
     }
 
     /// Empty the decoded-chunk caches and keep up to `bytes` per level from now on.
     pub fn set_chunk_cache(&self, bytes: usize) {
-        for level in &self.levels {
+        for level in self.levels.iter().chain(&self.film) {
             level.set_chunk_cache(bytes);
         }
     }
 
     /// Keep up to `bytes` of shard indices per level.
     pub fn set_index_cache(&self, bytes: usize) {
-        for level in &self.levels {
+        for level in self.levels.iter().chain(&self.film) {
             level.set_index_cache(bytes);
         }
     }
 
     /// The bytes of decoded chunks and shard indices kept, over the levels.
     pub fn cache_bytes(&self) -> usize {
-        self.levels.iter().map(|l| l.cache_bytes()).sum()
+        let levels = self.levels.iter().chain(&self.film);
+        levels.map(|l| l.cache_bytes()).sum()
     }
 
     /// Forget the chunks and shard indices read as missing (the store grew).
     pub(crate) fn forget_missing(&self) {
-        for level in &self.levels {
+        for level in self.levels.iter().chain(&self.film) {
             level.forget_missing();
         }
     }
 
-    /// The voxels in `[lo, hi)` (x, y, z) of `level` at time index `time`, z slowest.
+    /// The voxels in `[lo, hi)` (x, y, z) of `level` at time index `time`, z slowest: the
+    /// image's own, or the movie's made floats again ([`ImageSpec::frame`]).
     async fn region(
         &self,
         time: u32,
@@ -128,15 +145,28 @@ impl ResultField {
         lo: [u32; 3],
         hi: [u32; 3],
     ) -> Result<Vec<f32>, DataError> {
-        self.spec.check_held(time, level)?;
-        let array = self.levels.get(usize::from(level)).ok_or_else(|| {
+        let frame = self.spec.frame(time, level)?;
+        let array = match (frame, &self.spec.movie) {
+            (Frame::Movie { .. }, Some(movie)) => usize::from(level)
+                .checked_sub(usize::from(movie.level))
+                .and_then(|l| self.film.get(l)),
+            _ => self.levels.get(usize::from(level)),
+        };
+        let array = array.ok_or_else(|| {
             DataError::Metadata(format!("{} has no level {level}", self.spec.name))
         })?;
-        let mut from = self.spec.lead(time);
+        let mut from = ImageSpec::lead(frame);
         let mut to: Vec<u64> = from.iter().map(|t| t + 1).collect();
         from.extend([lo[2], lo[1], lo[0]].map(u64::from));
         to.extend([hi[2], hi[1], hi[0]].map(u64::from));
-        array.read_region(self.store.as_ref(), &from, &to).await
+        let values = array.read_region(self.store.as_ref(), &from, &to).await?;
+        Ok(match (frame, &self.spec.movie) {
+            // (the integers of 8 and 16 bits are read as the floats they are, exactly)
+            (Frame::Movie { range, .. }, Some(movie)) => {
+                movie.values(values.into_iter().map(|q| q as u32), range)
+            }
+            _ => values,
+        })
     }
 
     async fn read_brick(&self, key: BrickKey) -> Result<Vec<f32>, DataError> {
