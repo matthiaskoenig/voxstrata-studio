@@ -355,6 +355,7 @@ pub fn gallery(ui: &mut Ui, s: &mut GalleryState) -> bool {
             resident: &resident,
             coarse: &coarse,
             unit: "s",
+            pace: None,
         }
         .show(ui);
     });

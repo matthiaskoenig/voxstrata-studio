@@ -369,6 +369,7 @@ fn a_timeline_in_a_narrow_window_keeps_within_it() {
                     resident: &[],
                     coarse: &[],
                     unit: "s",
+                    pace: None,
                 }
                 .show_with_rail(ui);
                 // (how far the row runs past the room it was given)
@@ -407,6 +408,7 @@ fn a_narrow_timeline_s_time_takes_its_width_and_the_rail_the_rest() {
                     resident: &[],
                     coarse: &[],
                     unit: "s",
+                    pace: None,
                 }
                 .show_with_rail(ui);
                 // the time's text, monospace
@@ -607,6 +609,7 @@ fn a_phone_timeline_shows_the_last_time() {
                     resident: &[],
                     coarse: &[],
                     unit: "",
+                    pace: None,
                 }
                 .show_with_rail(ui);
                 *into.lock().unwrap() = places[1];
@@ -1001,6 +1004,7 @@ fn a_disabled_play_button_reads_on_a_light_panel() {
                     resident: &[],
                     coarse: &[],
                     unit: "s",
+                    pace: None,
                 }
                 .show_with_rail(ui);
                 *seen.lock().unwrap() = places[0];

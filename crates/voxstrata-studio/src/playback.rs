@@ -5,6 +5,12 @@
 //! catching up in a burst, and the note says by how much. After the last time the first again
 //! while looping, else the end (Play there shows the first at once). It holds while the time is
 //! dragged; a time chosen, a new speed and the end of a hold start the beat again from there.
+//!
+//! A store with a movie plays in the time it simulates ([`Playback::keep_time`]): its movie
+//! times are dense where the run changes fast and sparse where it does not, so a step between
+//! two of them takes as many beats as it has of the movie's shortest step, and the speed is that
+//! many of those steps per second throughout. A step over five times the simulated time takes
+//! five times as long, instead of the run seeming to speed up where its movie is sparse.
 
 /// Playback's speeds, output times per second.
 pub const SPEEDS: [f32; 5] = [0.5, 1.0, 2.0, 5.0, 10.0];
@@ -43,7 +49,7 @@ struct Clock {
     due: f64,
     /// When the last step was taken (or the clock started), s.
     last: f64,
-    /// The intervals of the last steps, s.
+    /// The intervals of the last steps, s per beat.
     intervals: Vec<f64>,
     /// Whether each of the last steps waited for its time past the late margin.
     waited: Vec<bool>,
@@ -70,6 +76,9 @@ pub struct Playback {
     /// The output times there are (written).
     pub count: u32,
     clock: Option<Clock>,
+    /// The beats the step from each time to the next takes, where the store plays in the time
+    /// it simulates ([`Playback::keep_time`]); empty: every step one beat.
+    beats: Vec<f64>,
     /// The speed the clock was started at.
     clock_speed: f32,
     /// A frame found the step due before its time had arrived.
@@ -106,15 +115,45 @@ impl Playback {
             hidden: false,
             count,
             clock: None,
+            beats: Vec::new(),
             clock_speed: DEFAULT_SPEED,
             waited: false,
             seen: 0.0,
         }
     }
 
-    /// The interval between steps at the speed, s.
+    /// The length of a beat at the speed, s.
     fn interval(&self) -> f64 {
         1.0 / f64::from(self.speed.max(1e-3))
+    }
+
+    /// The beats the step from time `t` to the next takes: one, but between two times of a
+    /// movie ([`Playback::keep_time`]).
+    fn beats(&self, t: u32) -> f64 {
+        self.beats.get(t as usize).copied().unwrap_or(1.0)
+    }
+
+    /// Play the times `times` (s, increasing) in the time they simulate between `from` and
+    /// `until` (a movie's first and last time): there a step takes as many beats as it has of
+    /// `step` (the movie's shortest step, s), so the speed is that many such steps per second.
+    /// A step before or after (the output times past the end of a movie) takes one beat, as does
+    /// the step from the last time to the first.
+    pub fn keep_time(&mut self, times: &[f64], step: f64, from: f64, until: f64) {
+        let within = |t: f64| from <= t && t <= until;
+        self.beats = times
+            .windows(2)
+            .map(|w| match (w[1] - w[0]) / step {
+                beats if within(w[0]) && within(w[1]) && beats.is_finite() && beats > 0.0 => beats,
+                _ => 1.0,
+            })
+            .collect();
+        self.clock = None;
+    }
+
+    /// Play one time after the other, each step one beat (a store without a movie).
+    pub fn keep_steps(&mut self) {
+        self.beats = Vec::new();
+        self.clock = None;
     }
 
     /// The time after `t`: after the last the first while looping, else none.
@@ -140,7 +179,7 @@ impl Playback {
     /// The beat starts again at `now` (s): after a hold, a time chosen, a new speed.
     pub fn restart(&mut self, now: f64) {
         self.clock = self.playing.then(|| Clock {
-            due: now + self.interval(),
+            due: now + self.interval() * self.beats(self.time),
             last: now,
             intervals: Vec::new(),
             waited: Vec::new(),
@@ -170,7 +209,9 @@ impl Playback {
             self.restart(now);
             return Step::Hold;
         }
-        let interval = self.interval();
+        // the step from the time shown, and the one after it
+        let beats = self.beats(self.time);
+        let interval = self.interval() * beats;
         let Some(next) = self.after(self.time) else {
             self.playing = false;
             self.clock = None;
@@ -181,7 +222,7 @@ impl Playback {
             return Step::Hold;
         }
         if ready(next) {
-            clock.intervals.push(now - clock.last);
+            clock.intervals.push((now - clock.last) / beats);
             if clock.intervals.len() > STEPS_KEPT {
                 clock.intervals.remove(0);
             }
@@ -192,13 +233,15 @@ impl Playback {
             if clock.waited.len() > STEPS_KEPT {
                 clock.waited.remove(0);
             }
-            clock.due = if store || behind > interval {
-                now + interval
+            let from = if store || behind > interval {
+                now
             } else {
-                clock.due + interval
+                clock.due
             };
             self.waited = false;
             self.time = next;
+            let following = self.interval() * self.beats(next);
+            self.clock.as_mut().expect("a clock while playing").due = from + following;
             return Step::Advance(next);
         }
         self.waited = true;
@@ -209,8 +252,8 @@ impl Playback {
         }
     }
 
-    /// The rate the last steps kept, where it falls short of the speed by more than the late
-    /// margin and one of them waited for its time.
+    /// The rate the last steps kept (beats per second), where it falls short of the speed by
+    /// more than the late margin and one of them waited for its time.
     fn slower(&self) -> Option<f64> {
         let clock = self.clock.as_ref()?;
         if clock.intervals.len() < STEPS_KEPT || !clock.waited.iter().any(|&w| w) {
@@ -228,7 +271,8 @@ impl Playback {
         if let Some(slower) = self.slower() {
             return Some(format!("{cannot}: playing at {}/s.", rate(slower)));
         }
-        let waiting = self.waited && self.seen - clock.last > (1.0 + LATE) * self.interval();
+        let step = self.interval() * self.beats(self.time);
+        let waiting = self.waited && self.seen - clock.last > (1.0 + LATE) * step;
         waiting.then(|| format!("{cannot}: waiting for the next time."))
     }
 

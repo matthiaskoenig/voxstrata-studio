@@ -1,7 +1,7 @@
 //! A Zarr v3 reader in pure Rust for native and wasm alike (spike c): the regular chunk grid,
 //! the default and v2 chunk key encodings, `sharding_indexed` (index at the end or the start,
-//! checked with `crc32c`), `bytes`, `zstd` (ruzstd), `blosc` and `gzip` ([`crate::zarr2`]'s) and
-//! `crc32c`, for numeric data read as `f32`.
+//! checked with `crc32c`), `bytes`, `zstd` (ruzstd), `blosc` and `gzip` ([`crate::zarr2`]'s),
+//! `numcodecs.shuffle` and `crc32c`, for numeric data read as `f32`.
 //!
 //! It reads through a [`Store`] that answers byte ranges: the files of a directory
 //! ([`FsStore`], native), HTTP with `Range` requests ([`HttpStore`], ureq natively, `fetch` in the
@@ -334,6 +334,10 @@ impl DataType {
 enum BytesCodec {
     Zstd,
     Crc32c,
+    /// `numcodecs.shuffle`: the bytes of the elements, of this many bytes each, side by side
+    /// (the first of every element, then the second), as voxstrata writes its rounded images
+    /// and its movie of 16 bits before zstd.
+    Shuffle(usize),
     /// `blosc` and `gzip`, decoded as Zarr v2's compressors are ([`crate::zarr2`]).
     Compressor(crate::zarr2::Compressor),
 }
@@ -371,6 +375,11 @@ impl Chain {
                 BytesCodec::Zstd => {
                     crate::zarr2::unzstd(&bytes, size).map_err(|e| meta_error(what, e))?
                 }
+                BytesCodec::Shuffle(element) => {
+                    let mut plain = vec![0; bytes.len()];
+                    crate::zarr2::blosc::byte_unshuffle(&bytes, &mut plain, *element);
+                    plain
+                }
                 BytesCodec::Compressor(c) => c.decode(bytes, size, what)?,
             };
         }
@@ -391,6 +400,21 @@ fn checked(mut bytes: Vec<u8>, what: &str) -> Result<Vec<u8>, DataError> {
     Ok(bytes)
 }
 
+/// The bytes of an element the codec `numcodecs.shuffle` of metadata `codec` shuffles: its
+/// `elementsize` (4 without one, as numcodecs has it), at least 1.
+fn shuffled(codec: &Value, what: &str) -> Result<usize, DataError> {
+    match codec["configuration"].get("elementsize") {
+        None => Ok(4),
+        Some(size) => match size.as_u64().and_then(|n| usize::try_from(n).ok()) {
+            Some(n) if n > 0 => Ok(n),
+            _ => Err(meta_error(
+                what,
+                format!("the codec numcodecs.shuffle of elements of {size} bytes is not read"),
+            )),
+        },
+    }
+}
+
 fn parse_chain(codecs: &[Value], what: &str) -> Result<Chain, DataError> {
     let mut little = true;
     let mut seen_bytes = false;
@@ -406,6 +430,7 @@ fn parse_chain(codecs: &[Value], what: &str) -> Result<Chain, DataError> {
             "crc32c" => after.push(BytesCodec::Crc32c),
             "blosc" => after.push(BytesCodec::Compressor(crate::zarr2::Compressor::Blosc)),
             "gzip" => after.push(BytesCodec::Compressor(crate::zarr2::Compressor::Gzip)),
+            "numcodecs.shuffle" => after.push(BytesCodec::Shuffle(shuffled(c, what)?)),
             other => return Err(meta_error(what, format!("the codec {other} is not read"))),
         }
     }

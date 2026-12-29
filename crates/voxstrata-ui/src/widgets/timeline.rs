@@ -43,6 +43,9 @@ pub struct Timeline<'a> {
     pub coarse: &'a [Range<usize>],
     /// The time unit ("s").
     pub unit: &'a str,
+    /// What a second of playback shows where the speed is not output times per second alone (a
+    /// movie played in the time it simulates): said with the speed's name.
+    pub pace: Option<&'a str>,
 }
 
 /// The unit the times `times` of `unit` read best in, and what each is divided by for it: times
@@ -164,7 +167,11 @@ impl Timeline<'_> {
                     g,
                     if r.hovered() { p.text } else { p.muted },
                 );
-                if r.on_hover_text("Playback speed").clicked() {
+                let speed = match self.pace {
+                    Some(pace) => format!("Playback speed: {pace}"),
+                    None => "Playback speed".to_owned(),
+                };
+                if r.on_hover_text(speed).clicked() {
                     let i = SPEEDS.iter().position(|s| *s >= *self.speed).unwrap_or(2);
                     *self.speed = SPEEDS[(i + 1) % SPEEDS.len()];
                     action = TimelineAction::Speed;

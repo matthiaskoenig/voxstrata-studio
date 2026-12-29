@@ -45,7 +45,7 @@ attributes.
 | `geometry` | A geometry store (geometry/1) drawn over the store, in its um frame. Without a store, the geometry alone is the store. | none |
 | `slide` | An OME-Zarr slide drawn under the store, in its slide frame. | none |
 | `builder` | A study to edit (see [A study](#a-study)), by its `study.json`: on the web an `http` or `https` address, natively a path. It may stand with `store`: the study is shown, and the store beside it. Opening a link starts no run. | none |
-| `time` | The time shown, in seconds. The nearest output time is shown (the earlier of two that are as near), clamped to the first and last. While playing, the link keeps the time at which playback last rested. A store still being written opens at its last written time, so its link holds `time=0` where the first is shown. | of voxels, the time at which their first variable is the largest; else the first time (of a store still being written: its last written) |
+| `time` | The time shown, in seconds. The nearest time of the store is shown (the earlier of two that are as near), clamped to the first and last: an output time or, of a store with a movie (`voxel.movie`), one of its movie times. While playing, the link keeps the time at which playback last rested. A store still being written opens at its last written time, so its link holds `time=0` where the first is shown. | of voxels, the time at which their first variable is the largest; else the first time (of a store still being written: its last written) |
 | `pins` | The pinned points, `x,y` or `x,y,z` in um, separated by `;`. At most 8 are kept. | none |
 | `slice` | The slice: the axis shown, `x`, `y` or `z`, with `:position` (um) after it or not, then the other axes' positions, `axis:position`, separated by `,`: `slice=y:40,x:12.5,z:-3`. Each axis keeps its own position. | `z`, each axis at its middle |
 | `frame` | How the 2D panels frame the slice: `cx,cy,um_per_point`. | fitted |
@@ -70,7 +70,7 @@ attributes.
 | `geometry.areas` | Whether the geometry's areas are `filled` or `outlined`. | filled where nothing is drawn under them, outlined over data |
 | `totals` | The totals plotted over time, by their names in the store, in the order of their letters (`glucose.balance,,glucose.amount.cells`: the second letter free); `none` for none. A name the store does not have is left out. | the store's first ones |
 | `loop` | Whether playback loops: `1` or `0`. | `1` |
-| `speed` | Output times per second while playing (> 0). | `2` |
+| `speed` | Output times per second while playing (> 0). A store with a movie plays in the time it simulates: the speed is the movie's shortest steps per second, and a longer step between two movie times takes as much longer. | `2` |
 | `autoplay` | Whether playback starts by itself, looping, once the store has two times. It never starts by itself when the reader asked the system for reduced motion. | `0` |
 | `theme` | `light`, `dark` or `contrast`. | the system's |
 | `budget` | The GPU atlas of the bricks, in MiB (> 0). A new budget makes the atlas again, its bricks read again. | the device's own (by its kind; on the web at most 512) |

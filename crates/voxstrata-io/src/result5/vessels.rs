@@ -2,10 +2,10 @@
 //! their lumen.
 
 use std::sync::Arc;
-use std::sync::atomic::{AtomicU32, Ordering};
 
 use voxstrata_data::DataError;
 
+use super::movie::Axis;
 use crate::IoError;
 use crate::zarr3::{Array, Store, metadata_if_any};
 
@@ -26,9 +26,9 @@ pub struct Vessels {
     /// The letters of the trees (`A`, `P`, `V`, `B`).
     pub trees: Vec<String>,
     store: Arc<dyn Store>,
-    /// The output times written, where the store keeps the flow and the concentrations in the
-    /// lumen (result/5).
-    written: Option<Arc<AtomicU32>>,
+    /// The times of the store and how many are written, where the store keeps the flow and the
+    /// concentrations in the lumen (result/5).
+    axis: Option<Arc<Axis>>,
 }
 
 impl std::fmt::Debug for Vessels {
@@ -62,13 +62,13 @@ fn points(values: &[f64]) -> Vec<[f32; 3]> {
 }
 
 impl Vessels {
-    /// The vessels of `store`; `None` for a store without them. With the output times `written`
-    /// (result/5) the store keeps the flow and the concentrations in the lumen too.
+    /// The vessels of `store`; `None` for a store without them. With the times `axis` of the
+    /// store (result/5) the store keeps the flow and the concentrations in the lumen too.
     pub(crate) async fn open(
         store: Arc<dyn Store>,
-        written: Option<Arc<AtomicU32>>,
+        axis: Option<Arc<Axis>>,
     ) -> Result<Option<Vessels>, IoError> {
-        let lumen = written.is_some();
+        let lumen = axis.is_some();
         let Some(group) = metadata_if_any(store.as_ref(), "vessels").await? else {
             return Ok(None);
         };
@@ -109,7 +109,7 @@ impl Vessels {
             flow: flow.into_iter().map(|f| f as f32).collect(),
             trees,
             store,
-            written,
+            axis,
         };
         let n = vessels.radius.len();
         if [
@@ -129,16 +129,18 @@ impl Vessels {
     }
 
     /// The concentration of field `field` in the lumen of each piece at time index `time`
-    /// (result/5; a result/4 store keeps none).
+    /// (result/5; a result/4 store keeps none). The store keeps them at its output times: at a
+    /// movie time between two they are those of the output time before it.
     pub async fn lumen(&self, field: &str, time: u32) -> Result<Vec<f32>, IoError> {
-        let Some(written) = &self.written else {
+        let Some(axis) = &self.axis else {
             return Err(IoError::Contract(
                 "the store keeps no concentrations in the vessels".to_owned(),
             ));
         };
-        if time >= written.load(Ordering::Acquire) {
+        let output = axis.mark(time).and_then(|mark| mark.output);
+        let Some(time) = output.filter(|_| time < axis.written()) else {
             return Err(DataError::NotWritten.into());
-        }
+        };
         let n = self.radius.len() as u64;
         if n == 0 {
             return Ok(Vec::new());

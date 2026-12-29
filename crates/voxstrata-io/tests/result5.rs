@@ -653,3 +653,235 @@ fn the_tags_and_the_domain_are_read_with_their_kinds_a_coarse_voxel_the_or_of_it
         assert_eq!(texel(&inside, 11, 1, 1), 0.0);
     }
 }
+
+/// The output times of [`filmed`], its movie times, and the two in order: the times it is
+/// shown at.
+const OUTPUTS: [f64; 3] = [0.0, 20.0, 40.0];
+const FILMED: [f64; 6] = [0.0, 5.0, 10.0, 20.0, 30.0, 40.0];
+
+/// The value of voxel (x, y, z) at the movie time of index `m`: none in the first four columns.
+fn film(m: u32, x: f32, y: f32, z: f32) -> f32 {
+    if x < 4.0 {
+        return f32::NAN;
+    }
+    0.25 * x + 2.0 * y + 50.0 * z + 1000.0 * m as f32
+}
+
+/// The value of voxel (x, y, z) of level 1 at the movie time of index `m`, the mean of its
+/// block (the last layer of the 9 has one voxel in z).
+fn film_1(m: u32, x: u32, y: u32, z: u32) -> f32 {
+    let z = if z == 4 { 8.0 } else { 2.0 * z as f32 + 0.5 };
+    film(m, 2.0 * x as f32 + 0.5, 2.0 * y as f32 + 0.5, z)
+}
+
+/// [`builder`] with three output times, its floats shuffled, a second field and a movie of
+/// `bits` bits of the first field from level 1 on, at six movie times.
+fn filmed(bits: u8) -> Result5Builder {
+    Result5Builder::new([40, 24, 9], 5.0, &OUTPUTS)
+        .field("glucose", "mM", |t, z, y, x| code(t, x, y, z))
+        .field("lactate", "mM", |t, z, y, x| 0.5 * code(t, x, y, z))
+        .shuffled()
+        .movie(&FILMED, 1, bits)
+        .movie_image("glucose", |m, z, y, x| {
+            film(m, x as f32, y as f32, z as f32)
+        })
+}
+
+fn first_brick(time: u32, level: u8) -> BrickKey {
+    BrickKey {
+        time,
+        level,
+        brick: [0, 0, 0],
+    }
+}
+
+#[test]
+fn a_movie_is_read_at_its_times_between_the_output_times() {
+    for bits in [8, 16] {
+        let dir = tempfile::tempdir().unwrap();
+        filmed(bits).write(dir.path());
+        for store in [open(dir.path()), open_plain(dir.path())] {
+            let movie = store.movie().expect("the movie");
+            assert_eq!(
+                (movie.bits, movie.level, movie.step()),
+                (bits, 1, Some(5.0))
+            );
+            assert_eq!(movie.images, ["glucose"]);
+            assert_eq!((store.times(), store.written()), (6, 6));
+            assert_eq!(store.time_values(), FILMED);
+            assert_eq!(store.meta().times, OUTPUTS, "the output times as written");
+            let field = pollster::block_on(store.field("glucose")).unwrap();
+            assert_eq!(field.time_values(), FILMED);
+            assert_eq!((field.times(), field.written()), (6, 6));
+            // an output time holds every level, a movie time between two the movie's
+            let finest: Vec<u8> = (0..6).map(|t| field.finest_level(t)).collect();
+            assert_eq!(finest, [0, 1, 1, 0, 1, 0]);
+            // at an output time the float values, as written
+            let b = field.brick(first_brick(3, 0)).unwrap();
+            assert_eq!(texel(&b, 6, 3, 2), code(1, 5, 2, 1));
+            // at a movie time the movie's values, to half a step of the scale of their range
+            for (time, m) in [(1, 1), (2, 2), (4, 4)] {
+                let (lo, hi) = (film_1(m, 2, 0, 0), film_1(m, 19, 11, 4));
+                assert_eq!(field.extent_at(time), Some([lo, hi]));
+                // (and the last digits of a float32 of their size)
+                let half =
+                    (hi - lo) / (2.0 * ((1u32 << bits) - 2) as f32) + 4.0 * f32::EPSILON * hi;
+                let b = field.brick(first_brick(time, 1)).unwrap();
+                for (x, y, z) in [(2, 0, 0), (19, 11, 4), (7, 3, 2), (12, 11, 0), (3, 5, 4)] {
+                    let (read, written) = (texel(&b, x + 1, y + 1, z + 1), film_1(m, x, y, z));
+                    assert!((read - written).abs() <= half, "{read} for {written}");
+                }
+                // the ends of the range are exact, and a voxel without a value has none
+                assert_eq!(texel(&b, 3, 1, 1), lo);
+                assert_eq!(texel(&b, 20, 12, 5), hi);
+                assert!(texel(&b, 2, 5, 3).is_nan());
+                let sample = |x| pollster::block_on(field.sample(time, 1, [x, 11, 4])).unwrap();
+                assert_eq!((sample(19), sample(1)), (Some(hi), None));
+                // the movie holds no finer level
+                assert!(matches!(
+                    field.brick(first_brick(time, 0)),
+                    Err(DataError::NotWritten)
+                ));
+            }
+            assert_eq!(
+                field.value_range(),
+                [
+                    code(0, 0, 0, 0),
+                    film_1(4, 19, 11, 4).max(code(2, 39, 23, 8))
+                ]
+            );
+            // a field the movie does not hold stays at the output time before
+            let held = pollster::block_on(store.field("lactate")).unwrap();
+            assert_eq!(held.time_values(), FILMED);
+            assert!((0..6).all(|t| held.finest_level(t) == 0));
+            for (time, output) in [(0, 0), (1, 0), (2, 0), (3, 1), (4, 1), (5, 2)] {
+                let b = held.brick(first_brick(time, 0)).unwrap();
+                assert_eq!(texel(&b, 6, 3, 2), 0.5 * code(output, 5, 2, 1), "{time}");
+            }
+        }
+    }
+}
+
+#[test]
+fn both_readers_agree_on_a_movie() {
+    for bits in [8, 16] {
+        let dir = tempfile::tempdir().unwrap();
+        filmed(bits).written(2).movie_written(5).write(dir.path());
+        let (zarrs, ours) = (open(dir.path()), open_plain(dir.path()));
+        for name in ["glucose", "lactate"] {
+            let a = pollster::block_on(zarrs.field(name)).unwrap();
+            let b = pollster::block_on(ours.field(name)).unwrap();
+            assert_eq!(a.value_range(), b.value_range());
+            assert_eq!((a.times(), a.written()), (b.times(), b.written()));
+            let g = a.grid();
+            for level in 0..g.levels as u8 {
+                let [bx, by, bz] = g.bricks(level.into());
+                for time in 0..a.times() {
+                    assert_eq!(a.finest_level(time), b.finest_level(time));
+                    assert_eq!(a.extent_at(time), b.extent_at(time));
+                    for brick in (0..bx).flat_map(|x| (0..by).map(move |y| [x, y, 0])) {
+                        for z in 0..bz {
+                            let key = BrickKey {
+                                time,
+                                level,
+                                brick: [brick[0], brick[1], z],
+                            };
+                            match (a.brick(key), b.brick(key)) {
+                                (Ok(p), Ok(q)) => assert!(
+                                    p.iter().zip(&q).all(|(p, q)| p.to_bits() == q.to_bits()),
+                                    "{name} {key:?}"
+                                ),
+                                (Err(DataError::NotWritten), Err(DataError::NotWritten)) => {}
+                                (p, q) => panic!("{name} {key:?}: {p:?} against {q:?}"),
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
+}
+
+#[test]
+fn a_movie_that_grows_is_seen_as_its_times_are_written() {
+    let dir = tempfile::tempdir().unwrap();
+    // the output times 0 and 20 s and the movie times 0, 5 and 10 s: 20 s is not filmed yet
+    filmed(8).written(2).movie_written(3).write(dir.path());
+    for store in [open(dir.path()), open_plain(dir.path())] {
+        let field = pollster::block_on(store.field("glucose")).unwrap();
+        let held = pollster::block_on(store.field("lactate")).unwrap();
+        assert_eq!((store.times(), store.written()), (6, 3));
+        assert_eq!((field.written(), held.written()), (3, 3));
+        for source in [&field, &held] {
+            assert!(matches!(
+                source.brick(first_brick(3, 1)),
+                Err(DataError::NotWritten)
+            ));
+        }
+        assert_eq!(
+            field.extent_at(3),
+            Some([code(1, 0, 0, 0), code(1, 39, 23, 8)])
+        );
+        assert!(!pollster::block_on(store.refresh()).unwrap(), "nothing new");
+        // the movie goes on to 30 s: 40 s waits for its output time
+        filmed(8).written(2).movie_written(6).write(dir.path());
+        assert!(pollster::block_on(store.refresh()).unwrap());
+        assert_eq!(
+            (store.written(), field.written(), held.written()),
+            (5, 5, 5)
+        );
+        let (lo, hi) = (film_1(4, 2, 0, 0), film_1(4, 19, 11, 4));
+        assert_eq!(
+            field.extent_at(4),
+            Some([lo, hi]),
+            "the range of a new time"
+        );
+        let b = field.brick(first_brick(4, 1)).unwrap();
+        assert_eq!((texel(&b, 3, 1, 1), texel(&b, 20, 12, 5)), (lo, hi));
+        assert!(matches!(
+            field.brick(first_brick(5, 1)),
+            Err(DataError::NotWritten)
+        ));
+        // the last output time ends the run
+        filmed(8).write(dir.path());
+        assert!(pollster::block_on(store.refresh()).unwrap());
+        assert_eq!(store.written(), 6);
+        assert_eq!(
+            texel(&field.brick(first_brick(5, 0)).unwrap(), 6, 3, 2),
+            code(2, 5, 2, 1)
+        );
+        // a movie of other times is another run's
+        filmed(8).movie(&[0.0, 40.0], 1, 8).write(dir.path());
+        assert!(matches!(
+            pollster::block_on(store.refresh()),
+            Err(voxstrata_io::IoError::Data(DataError::MadeAgain))
+        ));
+        filmed(8).written(2).movie_written(3).write(dir.path());
+    }
+}
+
+#[test]
+fn the_lumen_of_the_vessels_stays_at_the_output_time_before_a_movie_time() {
+    let dir = tempfile::tempdir().unwrap();
+    let vessels = VesselSpec {
+        start: vec![[0.0, 0.0, 0.0]],
+        end: vec![[10.0, 5.0, 2.5]],
+        radius: vec![4.0],
+        tree: vec![0],
+        flow: vec![1.5e3],
+        trees: vec!["A".into()],
+        lumen: vec![("glucose".into(), vec![vec![1.0], vec![2.0], vec![3.0]])],
+    };
+    filmed(8)
+        .vessels(vessels)
+        .movie_written(5)
+        .written(2)
+        .write(dir.path());
+    let store = open(dir.path());
+    let v = store.vessels().expect("the vessels");
+    let lumen = |time| pollster::block_on(v.lumen("glucose", time));
+    for (time, value) in [(0, 1.0), (2, 1.0), (3, 2.0), (4, 2.0)] {
+        assert_eq!(lumen(time).unwrap(), [value], "{time}");
+    }
+    assert!(lumen(5).is_err(), "not written");
+}

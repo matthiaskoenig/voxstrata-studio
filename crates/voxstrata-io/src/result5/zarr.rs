@@ -10,7 +10,7 @@ use voxstrata_render::volume::{BrickKey, VolumeGrid};
 use zarrs::array::{Array, ArraySubset};
 use zarrs::filesystem::FilesystemStore;
 
-use super::images::{ImageSpec, or_unit, widen};
+use super::images::{Frame, ImageSpec, or_unit, widen};
 use voxstrata_data::BoxFuture;
 
 /// One image of a result store on disk, every level open.
@@ -19,6 +19,9 @@ pub struct ZarrField {
     grid: VolumeGrid,
     range: [f32; 2],
     levels: Vec<Array<FilesystemStore>>,
+    /// The levels of the image in the movie, from the movie's finest level on (none: the store
+    /// has no movie of it).
+    film: Vec<Array<FilesystemStore>>,
 }
 
 impl std::fmt::Debug for ZarrField {
@@ -88,23 +91,35 @@ impl ZarrField {
                 }
             }
         }
-        let metas: Vec<serde_json::Value> = levels
-            .iter()
-            .map(|l| serde_json::json!({ "attributes": l.attributes() }))
-            .collect();
+        let metas = |levels: &[Array<FilesystemStore>]| -> Vec<serde_json::Value> {
+            levels
+                .iter()
+                .map(|l| serde_json::json!({ "attributes": l.attributes() }))
+                .collect()
+        };
         *spec.held.write().expect("the image's levels") =
-            super::held::Held::from_levels(&metas, spec.times());
+            super::held::Held::from_levels(&metas(&levels), spec.outputs());
+        let mut film = Vec::new();
+        if let Some(movie) = &spec.movie {
+            for level in u32::from(movie.level)..levels.len() as u32 {
+                let path = format!("/{}", movie.path(level));
+                film.push(Array::open(storage.clone(), &path).map_err(|e| store_error(&shown, e))?);
+            }
+            *movie.ranges.write().expect("the movie's ranges") =
+                super::movie::ranges_of(&metas(&film));
+        }
         let Some(coarsest) = levels.last() else {
             return Err(DataError::Metadata(format!(
                 "{shown} has no image {}",
                 spec.name
             )));
         };
-        // the range of the coarsest level at the first, middle and last time written
+        // the range of the coarsest level at the first, middle and last output time written
         let shape = coarsest.shape().to_vec();
         let mut range = [f32::INFINITY, f32::NEG_INFINITY];
         for t in spec.range_times() {
-            let mut ranges: Vec<_> = spec.lead(t).into_iter().map(|t| t..t + 1).collect();
+            let lead = ImageSpec::lead(spec.at_output(t));
+            let mut ranges: Vec<_> = lead.into_iter().map(|t| t..t + 1).collect();
             ranges.extend(shape[shape.len() - 3..].iter().map(|&n| 0..n));
             let values: Vec<f32> = coarsest
                 .retrieve_array_subset(&ArraySubset::new_with_ranges(&ranges))
@@ -116,10 +131,12 @@ impl ZarrField {
             range: or_unit(range),
             spec,
             levels,
+            film,
         })
     }
 
-    /// The voxels in `[lo, hi)` (x, y, z) of `level` at time index `time`, z slowest.
+    /// The voxels in `[lo, hi)` (x, y, z) of `level` at time index `time`, z slowest: the
+    /// image's own, or the movie's made floats again ([`ImageSpec::frame`]).
     fn region(
         &self,
         time: u32,
@@ -127,15 +144,32 @@ impl ZarrField {
         lo: [u32; 3],
         hi: [u32; 3],
     ) -> Result<Vec<f32>, DataError> {
-        self.spec.check_held(time, level)?;
-        let array = self.levels.get(usize::from(level)).ok_or_else(|| {
-            DataError::Metadata(format!("{} has no level {level}", self.spec.name))
-        })?;
-        let mut ranges: Vec<_> = self.spec.lead(time).into_iter().map(|t| t..t + 1).collect();
+        let frame = self.spec.frame(time, level)?;
+        let missing = || DataError::Metadata(format!("{} has no level {level}", self.spec.name));
+        let failed = |e| array_error(&format!("{} level {level} time {time}", self.spec.name), e);
+        let mut ranges: Vec<_> = ImageSpec::lead(frame)
+            .into_iter()
+            .map(|t| t..t + 1)
+            .collect();
         ranges.extend([2, 1, 0].map(|a| u64::from(lo[a])..u64::from(hi[a])));
-        array
-            .retrieve_array_subset::<Vec<f32>>(&ArraySubset::new_with_ranges(&ranges))
-            .map_err(|e| array_error(&format!("{} level {level} time {time}", self.spec.name), e))
+        let subset = ArraySubset::new_with_ranges(&ranges);
+        let (Frame::Movie { range, .. }, Some(movie)) = (frame, &self.spec.movie) else {
+            let array = self.levels.get(usize::from(level)).ok_or_else(missing)?;
+            return array
+                .retrieve_array_subset::<Vec<f32>>(&subset)
+                .map_err(failed);
+        };
+        let array = usize::from(level)
+            .checked_sub(usize::from(movie.level))
+            .and_then(|l| self.film.get(l))
+            .ok_or_else(missing)?;
+        Ok(if movie.bits == 8 {
+            let stored: Vec<u8> = array.retrieve_array_subset(&subset).map_err(failed)?;
+            movie.values(stored.into_iter().map(u32::from), range)
+        } else {
+            let stored: Vec<u16> = array.retrieve_array_subset(&subset).map_err(failed)?;
+            movie.values(stored.into_iter().map(u32::from), range)
+        })
     }
 }
 
@@ -177,7 +211,6 @@ impl BrickSource for ZarrField {
     }
 
     fn brick(&self, key: BrickKey) -> Result<Vec<f32>, DataError> {
-        self.spec.check_written(key.time)?;
         assemble_brick(&self.grid, key, |lo, hi| {
             self.region(key.time, key.level, lo, hi)
         })

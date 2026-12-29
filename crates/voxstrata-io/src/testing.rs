@@ -189,6 +189,17 @@ pub struct Result5Builder {
     tags: Vec<(String, TagKind)>,
     tag_bits: Option<BitsFn>,
     domain: Option<BitsFn>,
+    shuffled: bool,
+    movie: Option<MovieSpec>,
+}
+
+/// The movie of a store.
+struct MovieSpec {
+    times: Vec<f64>,
+    level: usize,
+    bits: u8,
+    written: Option<u32>,
+    images: Vec<(String, FieldFn)>,
 }
 
 /// The voxels of each level: halving (rounding up) until a level fits one chunk.
@@ -243,6 +254,19 @@ fn downsample(level0: &[f32], d0: [u32; 3], k: usize, d: [u32; 3]) -> Vec<f32> {
     out
 }
 
+/// The codecs of a chunk in its shard: `bytes`, the bytes of its elements of `element` bytes
+/// shuffled where given (`numcodecs.shuffle`), and zstd.
+fn chunk_codecs(element: Option<u32>) -> Value {
+    let mut codecs = vec![json!({"name": "bytes", "configuration": {"endian": "little"}})];
+    if let Some(element) = element {
+        codecs.push(json!({
+            "name": "numcodecs.shuffle", "configuration": {"elementsize": element},
+        }));
+    }
+    codecs.push(json!({"name": "zstd", "configuration": {"level": 3, "checksum": false}}));
+    Value::Array(codecs)
+}
+
 /// `[min, max]` of the finite values, `null` without one.
 fn range(values: &[f32]) -> Value {
     let finite = values.iter().filter(|v| v.is_finite());
@@ -274,6 +298,8 @@ impl Result5Builder {
             tags: Vec::new(),
             tag_bits: None,
             domain: None,
+            shuffled: false,
+            movie: None,
         }
     }
 
@@ -354,6 +380,45 @@ impl Result5Builder {
     /// Only the first `n` output times written (a run still going).
     pub fn written(mut self, n: u32) -> Self {
         self.written = Some(n);
+        self
+    }
+
+    /// The float values of the fields with their bytes shuffled before zstd (the codec
+    /// `numcodecs.shuffle`), as the engine writes them with `voxel.image_bits`.
+    pub fn shuffled(mut self) -> Self {
+        self.shuffled = true;
+        self
+    }
+
+    /// A movie at the movie times `times` (s), from level `level` on, as integers of `bits`
+    /// bits (8 or 16), every movie time written; its images are those of
+    /// [`Result5Builder::movie_image`].
+    pub fn movie(mut self, times: &[f64], level: usize, bits: u8) -> Self {
+        self.movie = Some(MovieSpec {
+            times: times.to_vec(),
+            level,
+            bits,
+            written: None,
+            images: Vec::new(),
+        });
+        self
+    }
+
+    /// The field `name` in the movie, of value `f(m, z, y, x)` at the movie time of index `m`
+    /// (after [`Result5Builder::movie`]).
+    pub fn movie_image(
+        mut self,
+        name: &str,
+        f: impl Fn(u32, u32, u32, u32) -> f32 + 'static,
+    ) -> Self {
+        let movie = self.movie.as_mut().expect("a movie before its images");
+        movie.images.push((name.to_owned(), Box::new(f)));
+        self
+    }
+
+    /// Only the first `n` movie times written (a run still going).
+    pub fn movie_written(mut self, n: u32) -> Self {
+        self.movie.as_mut().expect("a movie").written = Some(n);
         self
     }
 
@@ -449,6 +514,9 @@ impl Result5Builder {
             }
             self.image(&storage, dir, node, node, "", kind, None);
             self.bits_levels(&storage, dir, node, &out);
+        }
+        if let Some(movie) = &self.movie {
+            self.write_movie(&storage, dir, movie);
         }
         if let Some(v) = &self.vessels {
             self.write_vessels(&storage, dir, v, written);
@@ -551,10 +619,7 @@ impl Result5Builder {
                 "fill_value": "NaN",
                 "codecs": [{"name": "sharding_indexed", "configuration": {
                     "chunk_shape": inner,
-                    "codecs": [
-                        {"name": "bytes", "configuration": {"endian": "little"}},
-                        {"name": "zstd", "configuration": {"level": 3, "checksum": false}}
-                    ],
+                    "codecs": chunk_codecs(self.shuffled.then_some(4)),
                     "index_codecs": [
                         {"name": "bytes", "configuration": {"endian": "little"}},
                         {"name": "crc32c"}
@@ -586,6 +651,103 @@ impl Result5Builder {
                 array
                     .store_array_subset(&ArraySubset::new_with_ranges(&ranges), v.as_slice())
                     .expect("the level's values");
+            }
+        }
+    }
+
+    /// The movie: its group and, per image, the group of the image (described as its field is)
+    /// and its levels from the movie's finest on, of the movie times written.
+    fn write_movie(&self, storage: &Arc<FilesystemStore>, dir: &Path, movie: &MovieSpec) {
+        let written = movie.written.unwrap_or(movie.times.len() as u32);
+        let names: Vec<&str> = movie.images.iter().map(|i| i.0.as_str()).collect();
+        write_json(
+            dir,
+            "movie",
+            &group(json!({"movie": {
+                "times": movie.times, "written": written, "bits": movie.bits,
+                "level": movie.level, "images": names,
+            }})),
+        );
+        let all = level_dims(self.dims, self.chunk);
+        let c = u64::from(self.chunk);
+        let [nx, ny, nz] = self.dims;
+        let top = f64::from((1u32 << movie.bits) - 2);
+        for (name, f) in &movie.images {
+            let node = format!("movie/{name}");
+            let units = self.fields.iter().find(|field| field.0 == *name);
+            let units = units.map_or("", |field| field.1.as_str());
+            self.image(storage, dir, &node, name, units, ImageKind::Field, None);
+            let level0 = |m: u32| -> Vec<f32> {
+                let voxels = (0..nz).flat_map(|z| (0..ny).map(move |y| (z, y)));
+                voxels
+                    .flat_map(|(z, y)| (0..nx).map(move |x| (z, y, x)))
+                    .map(|(z, y, x)| f(m, z, y, x))
+                    .collect()
+            };
+            let times: Vec<Vec<f32>> = (0..written).map(level0).collect();
+            for (k, d) in all.iter().enumerate().skip(movie.level) {
+                let values: Vec<Vec<f32>> = times
+                    .iter()
+                    .map(|v| downsample(v, self.dims, k, *d))
+                    .collect();
+                let space = [d[2], d[1], d[0]].map(u64::from);
+                let shard = space.map(|n| (n.div_ceil(c) * c).min(2 * c));
+                let mut ranges: Vec<Value> = values.iter().map(|v| range(v)).collect();
+                ranges.resize(movie.times.len(), Value::Null);
+                let shape = [&[movie.times.len() as u64][..], &space].concat();
+                let stored_chunk = [&[1][..], &shard].concat();
+                let meta = json!({
+                    "zarr_format": 3,
+                    "node_type": "array",
+                    "shape": shape,
+                    "data_type": if movie.bits == 8 { "uint8" } else { "uint16" },
+                    "chunk_grid": {"name": "regular", "configuration": {
+                        "chunk_shape": stored_chunk,
+                    }},
+                    "chunk_key_encoding": {"name": "default", "configuration": {"separator": "/"}},
+                    "fill_value": 0,
+                    "codecs": [{"name": "sharding_indexed", "configuration": {
+                        "chunk_shape": [1, c, c, c],
+                        "codecs": chunk_codecs((movie.bits == 16).then_some(2)),
+                        "index_codecs": [
+                            {"name": "bytes", "configuration": {"endian": "little"}},
+                            {"name": "crc32c"}
+                        ],
+                        "index_location": "end"
+                    }}],
+                    "dimension_names": ["t", "z", "y", "x"],
+                    "attributes": {"range": ranges}
+                });
+                let path = format!("{node}/{k}");
+                write_json(dir, &path, &meta);
+                let array = Array::open(storage.clone(), &format!("/{path}")).expect("the level");
+                for (m, v) in values.iter().enumerate() {
+                    let mut subset: Vec<_> = space.iter().map(|&n| 0..n).collect();
+                    subset.insert(0, m as u64..m as u64 + 1);
+                    let subset = ArraySubset::new_with_ranges(&subset);
+                    let [lo, hi] = match range(v).as_array() {
+                        Some(r) => [r[0].as_f64().unwrap(), r[1].as_f64().unwrap()],
+                        None => [0.0, 0.0],
+                    };
+                    // as the contract writes a value: 0 for none, else 1 and up on the scale
+                    let stored = v.iter().map(|&v| {
+                        if !v.is_finite() {
+                            0
+                        } else if hi > lo {
+                            1 + ((f64::from(v) - lo) / (hi - lo) * top).round() as u16
+                        } else {
+                            1
+                        }
+                    });
+                    if movie.bits == 8 {
+                        let stored: Vec<u8> = stored.map(|q| q as u8).collect();
+                        array.store_array_subset(&subset, stored.as_slice())
+                    } else {
+                        let stored: Vec<u16> = stored.collect();
+                        array.store_array_subset(&subset, stored.as_slice())
+                    }
+                    .expect("the level's values");
+                }
             }
         }
     }

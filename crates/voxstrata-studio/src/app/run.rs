@@ -540,6 +540,7 @@ fn waiting_timeline(ui: &mut Ui, scene: Scene, times: &[f64]) {
             resident: &[],
             coarse: &[],
             unit: &unit,
+            pace: None,
         }
         .show(ui);
     });

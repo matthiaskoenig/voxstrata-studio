@@ -439,7 +439,7 @@ fn a_codec_is_an_error_of_a_run_where_the_simulator_lacks_it() {
         (after(zstd.clone()), true, true),
         (after(crc.clone()), true, true),
         (shard(after(zstd.clone()), after(crc.clone())), true, true),
-        (after(shuffle), true, false),
+        (after(shuffle), true, true),
         (json!([scaled, float]), true, false),
         (
             json!([{"name": "reshape", "configuration": {"shape": [[0], [1]]}}, float]),
